@@ -4,6 +4,10 @@ Homebound is an offline wormhole mapper for EVE Online (Python, PySide6) with an
 
 @docs/README.md
 
+Docs follow `~/Projects/.claude/docs-guideline.md`; read it before writing or changing a doc. This project's changes:
+- `docs/README.md` (loaded above) is the doc map and has Homebound's own change-to-doc table; where it differs from the guideline, `docs/README.md` wins.
+- `tools/check_docs.py` checks the docs; it runs in the push gate and CI.
+
 ## Commands
 
 Run from source, tests, mypy, the doc check, the push gate and the packaging commands are in the README's [Development section](README.md#development). Do not copy them here.
