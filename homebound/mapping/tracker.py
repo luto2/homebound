@@ -775,7 +775,7 @@ class Tracker:
                     taken = (taken - {hole}) | {hole - 1}
         system = self.store.system(system_id)
         highest = max(before)
-        if system and system.next_hole == highest and not self.store.layout_local:
+        if system and system.hole_counter == highest:
             after = used_hole_indices(self.store, system_id)
             if highest not in after:   # only the top number came free: numbers given out below it stay given out
                 self.store.set_hole_counter(system_id, highest - 1)

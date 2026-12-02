@@ -3,7 +3,7 @@ import json
 
 from conftest import HOME, UNIVERSE
 from homebound.mapping.signature_parser import merge_scan, parse_paste
-from homebound.sync.protocol import op_for_peer
+from homebound.sync.protocol import PROTOCOL, op_for_peer
 from homebound_server.prune import prune_ops
 from homebound.sync.merge import MapState
 from homebound.sync.protocol import op_from_json
@@ -96,7 +96,7 @@ def test_the_upload_of_a_map_carries_its_ships_and_structures() -> None:
     ops = install.replica.snapshot_ops(HybridClock(), A)
     assert {op["e"] for op in ops} >= {"ship", "structure"}
     assert {op["e"] for op in install.replica.snapshot_ops(HybridClock(), A, protocol=1)}.isdisjoint({"ship", "structure"})
-    assert all(op_for_peer(op, 2) == op for op in ops)
+    assert all(op_for_peer(op, PROTOCOL) == op for op in ops)
 
 
 def test_prune_takes_the_ships_of_a_dead_system_and_keeps_its_structures() -> None:

@@ -1,5 +1,6 @@
 """tools/push_gate.py: the Claude hook gates the checkout the push runs in, not the main checkout."""
 import importlib.util
+import os
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("push_gate", Path(__file__).parents[1] / "tools/push_gate.py")
@@ -26,3 +27,12 @@ def test_timeout_message_decodes_partial_output(monkeypatch) -> None:
     monkeypatch.setattr(push_gate.subprocess, "run", slow)
     ok, text = push_gate.run(["pytest"], Path("."), timeout=1)
     assert ok is False and "outerr" in text and "b'" not in text
+
+
+def test_commands_run_without_the_hooks_repository_variables(monkeypatch) -> None:
+    """GIT_DIR from the pre-push hook would turn a test's git init in a temp folder into a re-init of this repository."""
+    monkeypatch.setenv("GIT_DIR", "/somewhere/.git")
+    monkeypatch.setenv("GIT_INDEX_FILE", "/somewhere/.git/index")
+    environment = push_gate.clean_environment({"EXTRA": "1"})
+    assert "GIT_DIR" not in environment and "GIT_INDEX_FILE" not in environment
+    assert environment["EXTRA"] == "1" and environment["PATH"] == os.environ["PATH"]

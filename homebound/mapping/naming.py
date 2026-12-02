@@ -307,12 +307,12 @@ def take_hole_number(store: Store, system_id: int) -> int:
 
     Numbers count up per system and are never reused, so a bookmark made in-game for a deleted
     sig or hole can't end up on another one. The caller stores the number (on a sig or as a child's
-    ``hole_index``); the system's ``next_hole`` follows when the batch ends.
+    ``hole_index``); the system's counter follows when the batch ends.
 
-    On a local map a system that holds no numbered sig and no numbered child any more starts again
-    at 1 (a home system would otherwise count up forever); a caller that stores the number calls
-    :func:`restart_hole_numbers` first. A cloud map keeps counting, because the shared counter only
-    goes up.
+    A system that holds no numbered sig and no numbered child any more starts again at 1 (a home
+    system would otherwise count up forever); a caller that stores the number calls
+    :func:`restart_hole_numbers` first. On a cloud map that moves the shared counter to its next
+    epoch (``MapSystem.hole_mark``), so every client starts again at 1 too.
 
     Args:
         store: The map.
@@ -324,15 +324,15 @@ def take_hole_number(store: Store, system_id: int) -> int:
     require_integer(system_id, "system_id", minimum=1)
     system = store.system(system_id)
     used = used_hole_indices(store, system_id)
-    counter = system.next_hole if system and (used or store.layout_local) else 0
+    counter = system.hole_counter if system and used else 0
     return max([counter, *used]) + 1
 
 
 def restart_hole_numbers(store: Store, system_id: int) -> bool:
     """Set a system's hole counter back to 0 if :func:`take_hole_number` starts it again at 1.
 
-    That is on a local map, when the system holds no numbered sig and no numbered child. Called
-    before a number is stored, so the counter counts on from the new number.
+    That is when the system holds no numbered sig and no numbered child. Called before a number is
+    stored, so the counter counts on from the new number.
 
     Args:
         store: The map.
@@ -343,7 +343,7 @@ def restart_hole_numbers(store: Store, system_id: int) -> bool:
     """
     require_integer(system_id, "system_id", minimum=1)
     system = store.system(system_id)
-    if system is None or not system.next_hole or store.layout_local or used_hole_indices(store, system_id):
+    if system is None or not system.hole_counter or used_hole_indices(store, system_id):
         return False
     store.set_hole_counter(system_id, 0)
     return True

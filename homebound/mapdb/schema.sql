@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS systems (
     label        TEXT,             -- scheme name given when attached; only explicit renames change it
     static       INTEGER DEFAULT 0, -- 1: reached through the static of the parent; a flag and not a number
     next_hole    INTEGER DEFAULT 0, -- highest hole number given out here; numbers are never reused
+    hole_mark    INTEGER DEFAULT 0, -- epoch * 1024 + the hole counter in that epoch (Store.HOLE_EPOCH)
     cut_off_at   TEXT,             -- when a lost connection cut this piece off from home and NULL if never
     detached_from INTEGER          -- the parent it hung off before it was detached; local and not synced
 );

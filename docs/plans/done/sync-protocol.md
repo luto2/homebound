@@ -32,7 +32,7 @@ The server ignores unknown fields, and so does the client. That lets each side a
 
 ## 3. Versioning
 
-- `hello` carries `protocol: 2` and `app: "0.4.2"`; `welcome` carries the server's `protocol` too. The current version is **2** (since 2026-11-11); version 1 is everything from before the version gate.
+- `hello` carries `protocol: 2` and `app: "0.4.2"`; `welcome` carries the server's `protocol` too. The current version is **3** (since 2026-12-02; 2 since 2026-11-11); version 1 is everything from before the version gate.
 - The server supports the current protocol version and the one before it. An older client gets `error{code: "upgrade_required", min_app: "…"}` and the app shows "Please update Homebound to keep syncing". Local editing keeps working.
 - A breaking change bumps `protocol`. Adding optional fields to a message doesn't, but adding a field or entity to the **ops** does: `op_from_json` refuses what it doesn't know, so an old server would reject the batch as `invalid` and an old client would fail on it and ask for it again forever.
 
@@ -116,11 +116,12 @@ What a version added to the ops is listed in `protocol.GATED_FIELDS` and `GATED_
   - `system.cut_off_at` (when a lost connection cut the system's piece off from home; `null` from an older full upsert) and the map setting key `watched_systems` (`protocol.GATED_SETTINGS`: a JSON list of up to 200 real system IDs, value checked by `protocol.SETTING_VALUES`; a protocol 1 peer gets neither the op nor the merged entry).
   - The `ship` entity (plan-combat-scan.md): `{"e": "ship", "k": [<system>, "<ship key>"], "f": {"type_name", "type_id", "group_name", "name", "distance", "category", "created_at", "seen_at"}}`. The key is the probe ID or `<type ID>-<count>` (`^[A-Za-z0-9-]{1,24}$`); `category` is `ship` or `deployable`. Like a sig, its system must be live; it goes with its system (and with auto-prune).
   - The `structure` entity (plan-structure-list.md): `{"e": "structure", "k": [<system>, "<type name>", "<name>"], "f": {"type_id", "group_name", "owner_ticker", "timer_at", "timer_kind", "note", "source", "created_at", "seen_at"}}`. Like an alias, the system needn't be on the map and auto-prune never touches it. The "not in the last scan" mark is local, like a sig's missing mark.
+  - **Protocol 3 added** `system.hole_mark` (TODO 32): the hole counter with its numbering epoch, `epoch * 1024 + the highest number given out in that epoch` (`mapdb.store.HOLE_EPOCH`). It merges as the highest value like `next_hole` (`protocol.MAX_FIELDS`). A system that holds no numbered sig or hole any more starts again at 1 by moving to the next epoch, so the restart still goes up and wins on every replica; protocol 3 clients number from it. `next_hole` stays and only goes up, for protocol 2 peers, which keep counting. When the server renumbers a hole given twice (§6.8) it raises `hole_mark` in the same epoch too.
   - A label never goes away through sync: a remote op whose label is `null` leaves a label the client already has. A system that arrives without a label (placed by an older client) is named by each install itself, and that name stays local (it isn't pushed), so two installs can't rename each other.
 - A batch is **atomic**: either all of its ops apply, or the whole batch is rejected.
 - One user action is one batch. A sig paste of 30 rows is one batch, and so is a system delete together with its cascades.
 
-- **Backfill (since 2026-11-12):** once per map file, a client sends the server what only it has: labels, the static flag (when the server never had one), a higher `next_hole` and sig numbers the server lacks (`LocalReplica.backfill`). These are plain updates whose `hlc` is just above the stamp of the value they fill, not the clock of now, so they lose to anything the server got meanwhile. Only to a protocol 2 server.
+- **Backfill (since 2026-11-12):** once per map file, a client sends the server what only it has: labels, the static flag (when the server never had one), a higher `next_hole` (and, to a protocol 3 server, `hole_mark`) and sig numbers the server lacks (`LocalReplica.backfill`). These are plain updates whose `hlc` is just above the stamp of the value they fill, not the clock of now, so they lose to anything the server got meanwhile. Only to a protocol 2 server.
 
 ## 6. Server-side checks
 

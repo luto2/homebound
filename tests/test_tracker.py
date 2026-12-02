@@ -846,7 +846,7 @@ def test_return_hole_behind_a_real_type_is_a_k162_to_the_origin(simulation) -> N
     assert simulation.tracker.mark_return(b.id, "NOP-222", connection.id) == ReturnType("K162")
     sig = simulation.store.signature(b.id, "NOP-222")
     assert (sig.type, sig.destination, sig.hole_index) == ("K162", "C5", None)   # its bookmark is !RTB …
-    assert simulation.store.system(b.id).next_hole == 1                           # 2 was the top: given again
+    assert simulation.store.system(b.id).hole_counter == 1                        # 2 was the top: given again
     assert simulation.store.connection(HOME.id, b.id).signature_on(b.id) == "NOP-222"
     assert simulation.store.connection(HOME.id, b.id).wormhole_type == "H296"
 
@@ -860,7 +860,7 @@ def test_a_return_hole_with_the_lowest_number_frees_it(simulation, renumber) -> 
     simulation.tracker.mark_return(b.id, "KLM-111", connection.id)
     assert simulation.store.signature(b.id, "KLM-111").hole_index is None
     other = simulation.store.signature(b.id, "NOP-222").hole_index
-    counter = simulation.store.system(b.id).next_hole
+    counter = simulation.store.system(b.id).hole_counter
     assert (other, counter) == ((1, 1) if renumber else (2, 2))
     assert simulation.tracker.release_return_number(b.id, "KLM-111") is None   # nothing left to give back
 

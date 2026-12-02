@@ -25,7 +25,7 @@ from ..mapping.watch import watched_ids
 from ..universe.db import SIZES
 from .hlc import is_hlc
 
-PROTOCOL = 2
+PROTOCOL = 3
 MIN_PROTOCOL = 1               # the oldest protocol version the server still accepts
 
 CLIENT_ID = re.compile(r"^[0-9a-f]{8,32}$")
@@ -92,7 +92,7 @@ FIELDS: dict[str, dict[str, Any]] = {
         "notes": _optional(_text(MAX_TEXT)), "added_at": _time, "scanned_at": _time,
         "pinned": _flag, "confirmed": _flag, "x": _coordinate, "y": _coordinate,
         "label": _optional(_text(MAX_SHORT_TEXT)), "static": _flag, "next_hole": _integer(0, 1000),
-        "cut_off_at": _time,
+        "hole_mark": _integer(0, 2**31 - 1), "cut_off_at": _time,
     },
     "connection": {
         "signature_a": _signature_id, "signature_b": _signature_id,
@@ -130,8 +130,9 @@ _short_setting = _optional(_text(MAX_SHORT_TEXT))
 # list of system IDs (plan-watched-systems.md); the server checks that each is a real system.
 SETTING_VALUES = {"watched_systems": lambda value: watched_ids(value) is not None}
 # Fields that merge as the highest value instead of the newest: a counter that only goes up.
-# ``next_hole`` is the highest hole number given out in a system, so a number is never given twice.
-MAX_FIELDS = {("system", "next_hole")}
+# ``next_hole`` is the highest hole number given out in a system, so a number is never given twice;
+# ``hole_mark`` is the counter in its numbering epoch (``MapSystem.hole_mark``), so a reset to 1 goes up too.
+MAX_FIELDS = {("system", "next_hole"), ("system", "hole_mark")}
 CREATED_FIELD = {"system": "added_at", "connection": "created_at", "signature": "created_at", "ship": "created_at",
                  "structure": "created_at"}
 
@@ -154,7 +155,9 @@ GATED_FIELDS: dict[str, dict[str, GatedField]] = {
     # the stored scheme name, the static flag and the hole counter (plan-stable-hole-names.md, change 8);
     # when a lost connection cut the system's piece off from home (plan-disconnect-connection.md, task 18)
     "system": {"label": GatedField(2, None), "static": GatedField(2, 0), "next_hole": GatedField(2, 0),
-               "cut_off_at": GatedField(2, None)},
+               "cut_off_at": GatedField(2, None),
+               # the hole counter with its numbering epoch, so a cloud map starts again at 1 (TODO 32)
+               "hole_mark": GatedField(3, 0)},
 }
 # entity -> the version that added it: aliases, and the ships and structures of combat and directional scans
 GATED_ENTITIES: dict[str, int] = {"alias": 2, "ship": 2, "structure": 2}

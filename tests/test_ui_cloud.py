@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from conftest import HOME, pick_system
 from homebound.sync.api import ApiError
+from homebound.sync.protocol import PROTOCOL
 from homebound.sync.token import TokenStore
 from homebound.ui.cloud import CloudMenu, InviteDialog, isk
 from homebound.ui.sync_manager import SyncManager
@@ -137,10 +138,10 @@ def test_joining_adds_a_map_that_fills_in_the_background(cloud) -> None:
 
 
 def test_names_and_remembered_names_reach_the_other_app(cloud) -> None:
-    """The uploaded map carries its stored names; a later alias and rename follow (protocol 2 on both)."""
+    """The uploaded map carries its stored names; a later alias and rename follow (the current protocol on both)."""
     harness, kira, bob, code, statuses = cloud
     label = kira.state.store.system(C5).label
-    assert label and kira.engine.server_protocol == 2
+    assert label and kira.engine.server_protocol == PROTOCOL
     name = bob.join_with_code(code)
     bob.state.switch_map(name)
     assert spin(lambda: bob.state.store.has_system(C5))

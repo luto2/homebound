@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from conftest import HOME, UNIVERSE, MapSimulation, drop_columns, pick_system
-from homebound.mapdb.store import Signature, Store
+from homebound.mapdb.store import HOLE_EPOCH, Signature, Store
 from homebound.mapping.naming import (SCHEMES, forget_alias, rename_system, ChainDepthPositionScheme, Namer, Scheme, chain_letter,
                                       freeze_legacy_names, guess_static, label_unnamed_systems, number_for_letters,
                                       hole_digit, hole_path, is_static_signature, letters_for_number, level_positions,
@@ -193,26 +193,29 @@ def test_take_hole_number_counts_up_from_one() -> None:
         take_hole_number(store, 0)
 
 
-def test_hole_numbers_restart_when_a_local_system_holds_none() -> None:
-    """On a local map a system with no numbered sig or child left counts from 1 again; a cloud map doesn't."""
+@pytest.mark.parametrize("cloud", [False, True])
+def test_hole_numbers_restart_when_a_system_holds_none(cloud) -> None:
+    """A system with no numbered sig or child left counts from 1 again, on a cloud map too (TODO 32).
+
+    The restart moves the counter to the next epoch of hole_mark, so the value still goes up and
+    wins the highest-value merge; next_hole stays for protocol 2 peers.
+    """
     store = Store(":memory:")
+    store.layout_local = cloud
     store.add_system(HOME.id)
     store.upsert_signature(Signature(HOME.id, "ABC-123", group="wormhole"))
     assert number_signature(store, HOME.id, "ABC-123") == 1
     store.upsert_signature(Signature(HOME.id, "DEF-456", group="wormhole"))
     assert number_signature(store, HOME.id, "DEF-456") == 2
     store.delete_signatures(HOME.id, ["ABC-123", "DEF-456"])
-    assert store.system(HOME.id).next_hole == 2
+    assert (store.system(HOME.id).next_hole, store.system(HOME.id).hole_mark) == (2, 2)
     assert take_hole_number(store, HOME.id) == 1
-    store.layout_local = True                              # a cloud map: the shared counter only goes up
-    assert take_hole_number(store, HOME.id) == 3
-    assert not restart_hole_numbers(store, HOME.id)
-    store.layout_local = False
     store.upsert_signature(Signature(HOME.id, "GHI-789", group="wormhole"))
     store.upsert_signature(Signature(HOME.id, "JKL-012", group="wormhole"))
     assert number_signature(store, HOME.id, "GHI-789") == 1
     assert number_signature(store, HOME.id, "JKL-012") == 2
-    assert store.system(HOME.id).next_hole == 2
+    system = store.system(HOME.id)
+    assert (system.next_hole, system.hole_mark, system.hole_counter) == (2, HOLE_EPOCH + 2, 2)
     assert not restart_hole_numbers(store, HOME.id)        # numbers in use: nothing to restart
     assert not restart_hole_numbers(store, 30000142)       # not on the map
     with pytest.raises(ValueError):

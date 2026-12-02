@@ -2,7 +2,7 @@
 
 - **Audience:** players using Homebound.
 - **Scope:** The naming schemes, the "was this the static?" question and bookmark names. The other topics are on the [contents page](README.md).
-- **Kept current:** checked against `605b8dc` (2026-11-23). Update it when the behaviour it describes changes.
+- **Kept current:** checked against `eaac143` (2026-12-02). Update it when the behaviour it describes changes.
 
 ## Schemes
 
@@ -14,7 +14,7 @@ Pick one in the toolbar or in Settings. It applies to the active map.
 | Chain · depth · position | Home → `A1a` → `A2a`, `A2b` | Chain letter, depth, and the system's letter at that depth. |
 | Letter-led numeric | Home → `A` → `A2` → `A23` | Like numeric, but the first hop is a letter. |
 
-Holes are numbered in the order you find them, from 1: every wormhole sig gets its number the moment you paste it, in any system, and a system takes the number of the sig you jumped through. Numbers count up per system and are never given again while the system still holds a numbered sig or hole, so an old bookmark in your folder can't end up on another hole. On a local map, a system with no numbered sig and no system behind it left (all its holes are gone, as with home after a quiet day) starts again at 1. A cloud map keeps counting.
+Holes are numbered in the order you find them, from 1: every wormhole sig gets its number the moment you paste it, in any system, and a system takes the number of the sig you jumped through. Numbers count up per system and are never given again while the system still holds a numbered sig or hole, so an old bookmark in your folder can't end up on another hole. A system with no numbered sig and no system behind it left (all its holes are gone, as with home after a quiet day) starts again at 1, on a cloud map too. On a cloud map, members on an older Homebound keep counting.
 
 Chain letters follow EVE University's letters in the order home's holes were found: hole 1 is `A`, hole 2 is `B`, then `Z, Y, W, U, S, R, Q, O, M, K, I, E, D`, then doubled letters. C, F, G, H, J, L, N, P, T, V and X are never used, because they're easy to confuse. (EVE Uni keeps A and B for the statics; Homebound marks the static with a badge instead.)
 
