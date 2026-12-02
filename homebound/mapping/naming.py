@@ -107,6 +107,29 @@ def letters_for_number(number: int, upper: bool = True) -> str:
     return letters if upper else letters.lower()
 
 
+LABEL_PARTS = re.compile(r"[A-Z]+|\(\d+\)|.")
+
+
+def label_order_key(label: str) -> list[tuple[int, int, str]]:
+    """Return a sort key that puts scheme names in bookmark order: A → Z (then AA …), then 1 → 9 → a → z.
+
+    A chain letter compares alphabetically, shorter first; a hole digit (``0``–``9``, ``a``–``z``,
+    ``(36)``) compares by the hole number it stands for, so ``1a`` (hole 10) follows ``19``.
+    """
+    require_type(label, str, "label")
+    key = []
+    for part in LABEL_PARTS.findall(label):
+        if part.isupper():
+            key.append((0, len(part), part))
+        elif part.startswith("("):
+            key.append((1, int(part[1:-1]), ""))
+        elif part.isdigit() or "a" <= part <= "z":
+            key.append((1, int(part, 36), ""))
+        else:
+            key.append((2, ord(part), ""))
+    return key
+
+
 RETURN_BOOKMARK = "!RTB"   # numeric and letter-led start the return hole's bookmark with it
 
 

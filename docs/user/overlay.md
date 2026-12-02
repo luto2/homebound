@@ -2,7 +2,7 @@
 
 - **Audience:** players using Homebound.
 - **Scope:** The in-game overlay, its modes, the tray icon and notifications. The other topics are on the [contents page](README.md).
-- **Kept current:** checked against `702f2d5` (2026-11-14). Update it when the behaviour it describes changes.
+- **Kept current:** checked against `2090244` (2026-12-02). Update it when the behaviour it describes changes.
 
 ## The overlay
 
@@ -13,6 +13,7 @@ A small see-through window over the game that shows one character's chain as a t
 The rows show:
 - custom name, class, J-name, effect, kills and pod kills (1h / 24h) and owner
 - your current system highlighted with ▶
+- the systems under each one in bookmark order: chain letters A → Z, then holes 1 → 9 (and a, b … past 9)
 - k-space systems with their distance, for example "Jita 3j from A"
 - the closest trade hub of high- and low-sec systems, for example `Jita·4`
 

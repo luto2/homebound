@@ -2,11 +2,13 @@
 
 - **Audience:** players using Homebound.
 - **Scope:** what changed for players in each release, newest first. Written from the GitHub release notes and the finished plans in [`docs/plans/done/`](docs/plans/README.md); the code-level story is in git. A release's section is its GitHub release notes: `release.yml` fails for a tag with no section here.
-- **Kept current:** checked against `93f16de` (2026-11-16). Every commit that changes what a player sees adds a line under "Unreleased".
+- **Kept current:** checked against `2090244` (2026-12-02). Every commit that changes what a player sees adds a line under "Unreleased".
 
 Each section is headed `## <version> (<date>)` with the groups Added, Changed and Fixed. When a release is cut, rename "Unreleased" to the version and date, and add a fresh "Unreleased" above it.
 
 ## Unreleased
+
+## 1.0.7 (2026-12-02)
 
 ### Added
 
@@ -19,6 +21,8 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 - "Which sig did you take?" shows each sig's bookmark number, lists the sigs that can lead where you landed first, then the other wormhole sigs, and "New hole" last. When every sig is scanned, the first that fits is preselected instead of "New hole".
 - Return hole bookmarks: `!RTB 12 ABC` under numeric and letter-led (was `12-0 ABC C5`). Under chain · depth · position the holes out get a dot (`.A1a-3`) and the return hole a star with the same name (`*A1a-3`).
 - The return hole gives its number back when you mark it. A new per-map option, **Renumber the other sigs when a return hole is marked** (Settings → Naming), also moves the other sigs' numbers down, so the holes out start at 1.
+- The overlay lists the systems under each one in bookmark order (A → Z, then 1 → 9) instead of the order their holes were found.
+- The route strip draws a high-, low- or null-sec system as a square even when the route reaches it through a wormhole; only w-space and EVE-Scout hops are round.
 - On a local map, a system with no numbered sig and no hole behind it left numbers its holes from 1 again, so home no longer counts up forever. Cloud maps keep counting.
 
 ## 1.0.6 (2026-11-16)

@@ -8,7 +8,7 @@ haven't touched yet, and when you need the file behind something you see in the 
   tooling and tests. How to *use* the app is in the [user guide](user/README.md); how the parts fit together is in [`architecture.md`](architecture.md); how the UI should
   *look* is in Quantum Works Design, the private submodule `design/qwd/`; why things were built the way they
   are is in the plans in [`docs/plans/`](plans/README.md).
-- **Kept current:** checked against `master` at 1.0.0 (2026-11-09), with the docs paths and the doc check of 2026-11-14, the ESI check of 2026-11-14 (`7af1861`) the distro CI of 2026-11-14 (`6af4ae2`) the Python 3.15 fix of 2026-11-15 (`dc9ca41`) the wormhole data of 2026-11-15 (`cb566b0`) the CI scope of 2026-11-16 (`bb7a318`) the server's wormhole download folder of 2026-11-16 and the hole numbers, sig picker and return bookmarks of 2026-11-23 (`605b8dc`). Files and symbols are named
+- **Kept current:** checked against `master` at 1.0.0 (2026-11-09), with the docs paths and the doc check of 2026-11-14, the ESI check of 2026-11-14 (`7af1861`) the distro CI of 2026-11-14 (`6af4ae2`) the Python 3.15 fix of 2026-11-15 (`dc9ca41`) the wormhole data of 2026-11-15 (`cb566b0`) the CI scope of 2026-11-16 (`bb7a318`) the server's wormhole download folder of 2026-11-16 the hole numbers, sig picker and return bookmarks of 2026-11-23 (`605b8dc`) and the overlay's bookmark order of 2026-12-02 (`2090244`). Files and symbols are named
   instead of line numbers, because line numbers go stale with every edit. When you move a feature
   or add a module, update its row here in the same commit.
 
@@ -77,7 +77,7 @@ others show or edit it.
 | Turning a jump into map changes (new system, new connection, unknown k-space jump) | `mapping/tracker.py` `Tracker.on_system_change`, `add_wormhole` | `ui/state.py` `AppState.dispatch`; `ui/map_window.py` `_unknown_jump` |
 | Is a jump a wormhole? (w-space, Thera, Pochven) | `mapping/tracker.py` `is_wormhole_side` | — |
 | Connection expiry and removal of orphaned systems | `mapping/tracker.py` `expires_at`, `Tracker.expire` | `ui/state.py` `AppState.expire` (timer); `ui/map_scene.py` `removed_in` |
-| Chain of a character (for the overlay) | `mapping/chain.py` `resolve_chain`, `focus_rows` (folds a big chain to the part near the character; settings `overlay_focus_radius`, `overlay_max_rows`) | `ui/overlay.py` |
+| Chain of a character (for the overlay) | `mapping/chain.py` `resolve_chain`, `focus_rows`, siblings in bookmark order by `mapping/naming.py` `label_order_key` (folds a big chain to the part near the character; settings `overlay_focus_radius`, `overlay_max_rows`) | `ui/overlay.py` |
 | Adding a system by hand (unconfirmed until visited) | `mapping/tracker.py` `ensure_system`; `mapdb/store.py` `add_system` | `ui/map_window.py` `_add_system`; `ui/dialogs.py` `AddSystemDialog` |
 | Linking two systems by hand | `mapping/tracker.py` `add_wormhole(manual=True)` | `ui/map_window.py` `link_systems`; drag in `ui/map_scene.py` `MapScene` |
 | Mark as confirmed | `mapping/tracker.py` `Tracker.confirm` | `ui/map_window.py` `_confirm` |

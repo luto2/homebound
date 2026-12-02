@@ -2,7 +2,7 @@
 
 - **Audience:** players using Homebound.
 - **Scope:** The main window: its panels, system nodes, hole labels and routes. The other topics are on the [contents page](README.md).
-- **Kept current:** checked against `7af1861` (2026-11-14). Update it when the behaviour it describes changes.
+- **Kept current:** checked against `2090244` (2026-12-02). Update it when the behaviour it describes changes.
 
 | Part | What it does |
 |---|---|
@@ -39,7 +39,7 @@ Toasts appear in the bottom-right corner of the map and never take focus.
 
 ## Routes
 
-The Routes dock lists one row per destination: its class badge, name and jumps, and a strip with one square per system on the way, coloured by security (the client's 1.0 → 0.0 scale; w-space in its class colour). A round dot is a system entered through a wormhole; a violet ring marks an EVE-Scout hole. Hover a row for every system on the route. Double-click a row, or right-click → *Copy route*, to copy the system names.
+The Routes dock lists one row per destination: its class badge, name and jumps, and a strip with one square per system on the way, coloured by security (the client's 1.0 → 0.0 scale; w-space in its class colour). A round dot is a w-space system entered through a wormhole; a k-space system stays a square even when the route reaches it through a hole. A violet ring marks an EVE-Scout hole (to Thera or Turnur). Hover a row for every system on the route. Double-click a row, or right-click → *Copy route*, to copy the system names.
 
 - **Where routes go:** stargates, the wormholes on the open map, and EVE-Scout's public Thera and Turnur connections. Expired holes are never used. J-space and Pochven destinations work too, as long as a mapped hole or an EVE-Scout connection leads there; otherwise the row says *no known route*.
 - **Destinations:** the five trade hubs by default. Type any system (or a map name) in the field at the bottom and press Enter or *Add*, or right-click a system on the map → *Add as route destination*. Right-click a row to move it or remove it. The list is the same for every map.

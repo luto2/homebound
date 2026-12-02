@@ -3,6 +3,7 @@ import pytest
 
 from conftest import HOME, UNIVERSE, MapSimulation, pick_system
 from homebound.mapping.chain import connected_component, focus_rows, resolve_chain, wormhole_adjacency
+from homebound.mapping.naming import label_order_key
 
 
 def test_connected_component() -> None:
@@ -283,3 +284,17 @@ def test_focus_leads_home_and_validation() -> None:
     with pytest.raises(ValueError):
         focus_rows(chain.rows, store, UNIVERSE, radius=-1)
     assert focus_rows([], store, UNIVERSE) == []
+
+
+def test_children_follow_bookmark_order() -> None:
+    """Siblings are ordered A → Z by chain letter and 1 → 9 → a by hole, not by when they were found."""
+    layout = Layout()
+    store = layout.simulation.store
+    for label in ("Z", "B", "A", "Y"):
+        store.update_system(layout.attach(HOME.id), label=label)
+    a_chain = next(system.id for system in store.systems() if system.label == "A")
+    for label in ("Aa", "A9", "A2"):
+        store.update_system(layout.attach(a_chain), label=label)
+    rows, _ = layout.rows(HOME.id)
+    assert [store.system(system_id).label for system_id in ids(rows)[1:]] == ["A", "A2", "A9", "Aa", "B", "Y", "Z"]
+    assert sorted(["2", "(36)", "a", "9", "10"], key=label_order_key) == ["10", "2", "9", "a", "(36)"]
