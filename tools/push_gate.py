@@ -70,10 +70,21 @@ def git(*args: str, check: bool = True, cwd: Path = REPO) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=check).stdout.strip()
 
 
+# What git's pre-push hook exports to point at this repository. Passed on, a test's ``git init`` in a
+# temp folder re-initialises this repository instead and marks it bare (2026-12-02).
+GIT_REPOSITORY_VARIABLES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
+                            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+
+
+def clean_environment(extra: dict | None = None) -> dict:
+    """Return this process's environment without the repository variables git's hooks set, plus ``extra``."""
+    return {name: value for name, value in os.environ.items() if name not in GIT_REPOSITORY_VARIABLES} | (extra or {})
+
+
 def run(cmd: list[str], cwd: Path, env: dict | None = None, timeout: int | None = None) -> tuple[bool, str]:
     """Run a command, return (succeeded, combined output)."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False,
+        p = subprocess.run(cmd, cwd=cwd, env=clean_environment(env), capture_output=True, text=True, check=False,
                            timeout=timeout)
     except subprocess.TimeoutExpired as e:
         # CPython gives the partial output as bytes even with text=True: decode it
