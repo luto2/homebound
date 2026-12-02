@@ -164,7 +164,7 @@ class RouteDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
     def _paint_strip(self, painter: QPainter, x: float, y: float, width: float, route: routing.Route | None) -> int:
-        """Draw one square per system after the origin, coloured by security; holes as rings, EVE-Scout in Thera violet.
+        """Draw one square per system after the origin, coloured by security; w-space and EVE-Scout hops as dots.
 
         Returns:
             The number of squares drawn.
@@ -180,11 +180,11 @@ class RouteDelegate(QStyledItemDelegate):
             if system is None:
                 continue
             fill = painting.security_color(system.system_class, system.security)
-            if hop.via == routing.VIA_GATE:
+            if hop.via == routing.VIA_GATE or (system.known_space and not hop.link):   # k-space reached by a map hole too
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(fill)
                 painter.drawRect(square)
-            else:   # entered by wormhole: a round dot, ringed in Thera violet for EVE-Scout holes
+            else:   # w-space: a round dot; EVE-Scout holes (also to Turnur) ringed in Thera violet
                 painter.setPen(color("class-thera") if hop.link else color("ink-muted"))
                 painter.setBrush(fill)
                 painter.drawEllipse(square.adjusted(0.5, 0.5, -0.5, -0.5))

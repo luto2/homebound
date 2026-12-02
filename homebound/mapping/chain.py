@@ -8,6 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from ..mapdb.store import Store
+from .naming import label_order_key
 from ..universe.db import Universe
 from ..validation import require_integer, require_type
 
@@ -131,7 +132,8 @@ def _chain_rows(store: Store, adjacency: dict[int, set[int]], members: set[int],
                 entrance: int | None, jumps: int, max_depth: int) -> list[ChainRow]:
     """Lay the chain out as tree rows with box-drawing prefixes.
 
-    Children follow the naming tree (``parent_id``) first, then the remaining connections by BFS.
+    Children follow the naming tree (``parent_id``) in bookmark order (:func:`label_order_key`) first,
+    then the remaining connections by BFS.
     A character out in k-space gets a virtual row under the entrance.
     """
     children: dict[int, list[int]] = {}
@@ -143,7 +145,8 @@ def _chain_rows(store: Store, adjacency: dict[int, set[int]], members: set[int],
     queue = deque([root])
     while queue:
         parent = queue.popleft()
-        ordered = [system.id for system in sorted(by_parent.get(parent, []), key=lambda system: (system.hole_index or 99, system.id))]
+        ordered = [system.id for system in sorted(by_parent.get(parent, []), key=lambda system: (
+            system.label is None, label_order_key(system.label or ""), system.hole_index or 99, system.id))]
         ordered += sorted(neighbour for neighbour in adjacency.get(parent, ()) if neighbour not in ordered)
         for child in ordered:
             if child not in placed:

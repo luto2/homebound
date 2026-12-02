@@ -13,7 +13,8 @@ from homebound.routing import ScoutLink
 from homebound.theme import painting
 from homebound.theme.tokens import color
 from homebound.ui.map_scene import SystemNode, hub_text
-from homebound.ui.route_dock import RouteDelegate, RouteDock, hop_text, route_names, route_tooltip, system_label
+from homebound.ui.route_dock import (RouteDelegate, RouteDock, hop_text, route_names, route_tooltip, strip_squares,
+                                     system_label)
 from ui_helpers import find_action, pick
 
 JITA, PERIMETER, THERA = (UNIVERSE.by_name(name).id for name in ("Jita", "Perimeter", "Thera"))
@@ -188,6 +189,27 @@ def test_options_menu_changes_settings(dock, state, modal) -> None:
     dock.show_options()
     assert len(state.settings.route_destinations) == 5
     assert state.route_options() == routing.RouteOptions("safer", False, False, True, "XL")
+
+
+def test_strip_draws_k_space_as_squares_even_through_a_hole(state, qt_application) -> None:
+    """A high-sec system entered by a map hole is a square; w-space and EVE-Scout hops are dots."""
+    def corner_drawn(hop: routing.Hop) -> bool:
+        route = routing.Route(hop.system_id, [routing.Hop(JITA, ""), hop])
+        image = QImage(40, 20, QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        RouteDelegate(state)._paint_strip(painter, 0, 10, 30, route)
+        painter.end()
+        corner = strip_squares(0, 10, 30, route)[1][0][0].topLeft().toPoint()
+        return image.pixelColor(corner).alpha() > 0
+
+    wormhole = next(system.id for system in UNIVERSE.all_systems() if system.system_class == "C3")
+    assert corner_drawn(routing.Hop(PERIMETER, routing.VIA_WORMHOLE))
+    assert corner_drawn(routing.Hop(PERIMETER, routing.VIA_GATE))
+    assert not corner_drawn(routing.Hop(wormhole, routing.VIA_WORMHOLE))
+    assert not corner_drawn(routing.Hop(THERA, routing.VIA_THERA, ScoutLink(THERA, PERIMETER, "thera")))
+    turnur = UNIVERSE.by_name("Turnur").id
+    assert not corner_drawn(routing.Hop(turnur, routing.VIA_TURNUR, ScoutLink(turnur, PERIMETER, "turnur")))
 
 
 def test_delegate_size_and_strip_cut_off(dock, state, qt_application) -> None:
