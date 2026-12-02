@@ -8,6 +8,8 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ## Unreleased
 
+## 1.0.7 (2026-12-02)
+
 ### Added
 
 - The signature editor (double-click a sig) has a **↩ Return hole to …** button. It and the right-click menu also work on a sig that isn't scanned yet: it is made a wormhole on the way.
