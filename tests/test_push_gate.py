@@ -36,3 +36,22 @@ def test_commands_run_without_the_hooks_repository_variables(monkeypatch) -> Non
     environment = push_gate.clean_environment({"EXTRA": "1"})
     assert "GIT_DIR" not in environment and "GIT_INDEX_FILE" not in environment
     assert environment["EXTRA"] == "1" and environment["PATH"] == os.environ["PATH"]
+
+
+def test_branch_checkouts_finds_branches_at_the_commit(monkeypatch) -> None:
+    """Only checkouts with a branch checked out at the commit get Haiku's fix; detached ones are skipped."""
+    porcelain = ("worktree /main\nHEAD aaa\nbranch refs/heads/master\n\n"
+                 "worktree /w/feature\nHEAD bbb\nbranch refs/heads/feature/x\n\n"
+                 "worktree /w/gate\nHEAD bbb\ndetached\n")
+    monkeypatch.setattr(push_gate, "git", lambda *args, **kw: porcelain)
+    assert push_gate.branch_checkouts("bbb") == [(Path("/w/feature"), "feature/x")]
+    assert push_gate.branch_checkouts("ccc") == []
+
+
+def test_git_runs_in_its_checkout_despite_the_hooks_git_dir(monkeypatch, tmp_path) -> None:
+    """Under the pre-push hook GIT_DIR names the pushing repository; git() must still use the checkout in cwd."""
+    other = tmp_path / "other"
+    other.mkdir()
+    push_gate.git("init", "-q", cwd=other)
+    monkeypatch.setenv("GIT_DIR", str(push_gate.GIT_DIR))
+    assert Path(push_gate.git("rev-parse", "--absolute-git-dir", cwd=other)) == other / ".git"
