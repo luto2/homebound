@@ -7,7 +7,7 @@ import time
 import pytest
 
 from conftest import HOME, pick_system
-from homebound.mapdb.store import LEGACY_NAMES_KEY, NAMES_BACKFILL_KEY, Signature, Store
+from homebound.mapdb.store import HOLE_EPOCH, LEGACY_NAMES_KEY, NAMES_BACKFILL_KEY, Signature, Store
 from homebound.mapping.signature_parser import merge_signatures, parse_scanner_text
 from homebound.sync.engine import SyncEngine
 from homebound.sync.hlc import HybridClock
@@ -268,6 +268,23 @@ def test_the_hole_counter_only_goes_up_and_reaches_a_new_member(pair) -> None:
     pump_all(kira, bob, late)
     assert kira.store.system(C5).next_hole == 2
     late.disconnect()
+
+
+def test_an_empty_system_numbers_from_1_again_on_every_member(pair) -> None:
+    """TODO 32: the restart moves hole_mark to the next epoch, so it wins the merge and the other member counts on from it."""
+    harness, kira, bob = pair
+    wormhole = "\tCosmic Signature\tWormhole\t\t100%\t1 AU\n"
+    merge_signatures(kira.store, C5, parse_scanner_text(f"AAA-100{wormhole}BBB-200{wormhole}"))
+    kira.store.delete_signatures(C5, ["AAA-100", "BBB-200"])
+    pump_all(kira, bob)
+    merge_signatures(bob.store, C5, parse_scanner_text(f"CCC-300{wormhole}"))
+    pump_all(kira, bob)
+    assert kira.store.signature(C5, "CCC-300").hole_index == 1
+    assert kira.store.system(C5).hole_mark == bob.store.system(C5).hole_mark == HOLE_EPOCH + 1
+    merge_signatures(kira.store, C5, parse_scanner_text(f"CCC-300{wormhole}DDD-400{wormhole}"))
+    pump_all(kira, bob)
+    assert bob.store.signature(C5, "DDD-400").hole_index == 2
+    assert kira.store.system(C5).next_hole == 2           # protocol 2 peers keep their own counter
 
 
 def test_remembered_names_sync_and_undo_syncs_too(pair) -> None:

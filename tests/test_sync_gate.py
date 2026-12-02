@@ -43,9 +43,9 @@ def note_op(system_id: int, ms: int, client: str, **fields) -> dict:
 
 def test_the_protocol_number_of_a_peer() -> None:
     """Version 1 is what a peer from before the gate is taken to speak; nothing above ours counts."""
-    assert PROTOCOL == 2
+    assert PROTOCOL == 3
     assert peer_protocol(None) == peer_protocol("2") == peer_protocol(True) == peer_protocol(0) == 1
-    assert peer_protocol(1) == 1 and peer_protocol(2) == 2 and peer_protocol(99) == PROTOCOL
+    assert peer_protocol(1) == 1 and peer_protocol(2) == 2 and peer_protocol(3) == 3 and peer_protocol(99) == PROTOCOL
 
 
 def test_an_older_peer_gets_ops_without_what_it_doesnt_know(gated_note) -> None:
@@ -60,7 +60,7 @@ def test_an_older_peer_gets_ops_without_what_it_doesnt_know(gated_note) -> None:
     moved = note_op(C5, 1, A, level_index="x") | {"placement": {"parent_id": HOME.id, "hole_index": 2}}
     assert op_for_peer(moved, 1) == {key: value for key, value in moved.items() if key != "f"}
     assert op_for_peer(thing, 1) is None
-    assert ops_for_peer([both, only_gated, thing], 2) == [both, only_gated, thing]
+    assert ops_for_peer([both, only_gated, thing], PROTOCOL) == [both, only_gated, thing]
     for message in (both, full, thing):
         op_from_json(op_for_peer(message, 1) or both)          # what is left is valid for the old side
 
@@ -69,7 +69,7 @@ def test_server_messages_for_an_older_socket_lose_the_new_parts_but_no_batch(gat
     """ops, ops_since, snapshot and reject.current are stripped; a batch stays, empty, so seq has no gap."""
     ops = {"t": "ops", "map": "m", "seq": 7, "batch_id": "b", "ops": [note_op(C5, 1, A, level_index="x")]}
     assert message_for_peer(ops, 1)["ops"] == [] and message_for_peer(ops, 1)["seq"] == 7
-    assert ops["ops"] and message_for_peer(ops, 2) is ops
+    assert ops["ops"] and message_for_peer(ops, PROTOCOL) is ops
     tail = {"t": "ops_since", "batches": [{"seq": 3, "ops": [note_op(C5, 1, A, level_index="x")]}]}
     assert message_for_peer(tail, 1)["batches"] == [{"seq": 3, "ops": []}]
     entity = {"e": "system", "k": C5, "f": {"notes": "n", "level_index": "x"}, "clocks": {"notes": "1", "level_index": "1"},

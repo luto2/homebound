@@ -141,23 +141,27 @@ class LocalReplica:
     def _raised_counters(self, action: Action, hlc: str, client_id: str) -> list[Op]:
         """Return ops for the hole counters an action raised (``Store._raise_hole_counters``).
 
-        The store raises a system's ``next_hole`` after the action's changes are taken, so the
-        change of a sig or a placed system doesn't show it. Each system whose counter is now above
-        what sync knows gets an op with the new value.
+        The store raises a system's ``next_hole`` and ``hole_mark`` after the action's changes are
+        taken (or moves ``hole_mark`` to a new epoch), so the change of a sig or a placed system
+        doesn't show it. Each system whose counter is now above what sync knows gets an op with the
+        new value.
         """
         systems = set()
         for change in action.changes:
-            after = change.after or {}
-            if change.entity == "signature" and after.get("hole_index"):
+            after = change.after or change.before or {}
+            if change.entity == "signature":
                 systems.add(after["system_id"])
-            elif change.entity == "system" and after.get("parent_id") and after.get("hole_index"):
+            elif change.entity == "system" and after.get("parent_id"):
                 systems.add(after["parent_id"])
         ops = []
         for system_id in sorted(systems):
             state, row = self.entity("system", system_id), self.store._row("system", system_id)
-            counter = (row or {}).get("next_hole") or 0
-            if state is not None and state.exists and counter > (state.fields.get("next_hole") or 0):
-                ops.append(Op("system", system_id, {"next_hole": counter}, hlc, client_id))
+            if state is None or not state.exists:
+                continue
+            values = {name: (row or {}).get(name) or 0 for name in ("next_hole", "hole_mark")}
+            values = {name: value for name, value in values.items() if value > (state.fields.get(name) or 0)}
+            if values:
+                ops.append(Op("system", system_id, values, hlc, client_id))
         return ops
 
     @property
@@ -185,7 +189,7 @@ class LocalReplica:
             The ``push`` message, or None if there was nothing to send.
         """
         ops = []
-        for row in self.database.execute("SELECT id, label, static, next_hole FROM systems ORDER BY id").fetchall():
+        for row in self.database.execute("SELECT id, label, static, next_hole, hole_mark FROM systems ORDER BY id").fetchall():
             state = self.entity("system", row["id"])
             if state is None or not state.exists:
                 continue
@@ -194,8 +198,9 @@ class LocalReplica:
                 values["label"] = row["label"]
             if row["static"] and "static" not in state.clocks:
                 values["static"] = 1
-            if (row["next_hole"] or 0) > (state.fields.get("next_hole") or 0):
-                values["next_hole"] = row["next_hole"]
+            for name in ("next_hole", "hole_mark"):
+                if (row[name] or 0) > (state.fields.get(name) or 0):
+                    values[name] = row[name]
             if values:
                 ops.append(self._backfill_op("system", row["id"], values, state, client_id))
         for row in self.database.execute("SELECT system_id, signature_id, hole_index FROM signatures "
@@ -424,8 +429,9 @@ class LocalReplica:
             changes = {name: value for name, value in values.items()
                        if current.get(name) != value and not (entity == "system" and name in LAYOUT_FIELDS)}
             if entity == "system":
-                if changes.get("next_hole") is not None and changes["next_hole"] < (current.get("next_hole") or 0):
-                    del changes["next_hole"]      # the counter only goes up (Store._raise_hole_counters)
+                for name in ("next_hole", "hole_mark"):
+                    if changes.get(name) is not None and changes[name] < (current.get(name) or 0):
+                        del changes[name]         # the counters only go up (Store._raise_hole_counters)
                 if "label" in changes and changes["label"] is None and current.get("label"):
                     del changes["label"]          # a name never goes away on its own (an older client's re-add)
             if entity in ("connection", "signature") and changes:

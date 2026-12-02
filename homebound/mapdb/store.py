@@ -51,11 +51,19 @@ class MapSystem:
     confirmed: int = 1           # 0: added by hand, no character has been here yet
     label: str | None = None     # scheme name given when the system was attached; None: not named yet
     static: int = 0              # 1: reached through its parent's static (a flag, not a hole number)
-    next_hole: int = 0           # highest hole number given out in this system; numbers are never reused
+    next_hole: int = 0           # highest hole number ever given out here; only goes up (for protocol 2 peers)
+    # the hole counter in its numbering epoch: epoch * HOLE_EPOCH + highest number given out in that epoch.
+    # It only goes up, so it merges as the highest value; starting again at 1 moves to the next epoch.
+    hole_mark: int = 0
     cut_off_at: str | None = None  # when a lost connection cut this system's piece off from home (Tracker.disconnect)
     # the parent it hung off before it was detached (local, not synced): coming back under the same
     # parent it keeps its number and name, under another one it gets new ones; None while attached or unknown
     detached_from: int | None = None
+
+    @property
+    def hole_counter(self) -> int:
+        """Return the highest hole number given out in the current numbering epoch."""
+        return (self.hole_mark or 0) % HOLE_EPOCH
 
 
 @dataclass
@@ -236,9 +244,11 @@ ALL_ENTITY_WHERE = dict(ENTITY_WHERE)
 def key_values(key: Any) -> list:
     """Return an entity key as the parameters of its ``ENTITY_WHERE`` clause."""
     return list(key) if isinstance(key, tuple) else [key]
-# Columns that change on every write and say nothing about the map itself. ``next_hole`` is a
-# high-water mark: it only goes up (see ``Store._raise_hole_counters``), so undo never puts it back.
-VOLATILE_COLUMNS = {"updated_at", "next_hole"}
+# Columns that change on every write and say nothing about the map itself. ``next_hole`` and
+# ``hole_mark`` only go up (see ``Store._raise_hole_counters``), so undo never puts them back.
+VOLATILE_COLUMNS = {"updated_at", "next_hole", "hole_mark"}
+# One numbering epoch of ``MapSystem.hole_mark``: above every hole number the protocol allows (1000).
+HOLE_EPOCH = 1024
 # key_value entry of a map file that predates stored names: its labels are still to be filled in
 # with the names it showed before (``naming.freeze_legacy_names``). "1" pending, "0" done.
 LEGACY_NAMES_KEY = "legacy_names"
@@ -351,6 +361,7 @@ COLUMN_ADDITIONS = [
     ("systems", "label", "TEXT"),
     ("systems", "static", "INTEGER DEFAULT 0"),
     ("systems", "next_hole", "INTEGER DEFAULT 0"),
+    ("systems", "hole_mark", "INTEGER DEFAULT 0"),
     ("systems", "cut_off_at", "TEXT"),
     ("systems", "detached_from", "INTEGER"),
 ]
@@ -442,6 +453,8 @@ def _apply_migrations(database: sqlite3.Connection, dry_run: bool) -> int:
                         coalesce((SELECT max(hole_index) FROM signatures WHERE system_id = systems.id), 0),
                         coalesce((SELECT max(child.hole_index) FROM systems child
                                   WHERE child.parent_id = systems.id), 0))""")
+            if (table, column) == ("systems", "hole_mark"):
+                database.execute("UPDATE systems SET hole_mark = coalesce(next_hole, 0)")   # epoch 0
     if "key" in _table_columns(database, "key_value"):
         for old, new in KEY_RENAMES:
             if dry_run:
@@ -621,17 +634,22 @@ class Store:
                 continue
             self.database.execute("UPDATE systems SET next_hole=? WHERE id=? AND coalesce(next_hole, 0) < ?",
                                   (hole, system_id, hole))
+            self.database.execute("UPDATE systems SET hole_mark = hole_mark - hole_mark % ? + ? "
+                                  "WHERE id=? AND hole_mark % ? < ?", (HOLE_EPOCH, hole, system_id, HOLE_EPOCH, hole))
 
     def set_hole_counter(self, system_id: int, value: int) -> None:
-        """Set a system's ``next_hole`` back to a lower value, so the numbers above it are given again.
+        """Set a system's hole counter back to a lower value, so the numbers above it are given again.
 
-        Only for a local map: when its system holds no numbered sig or child any more
-        (``naming.restart_hole_numbers``), or a return hole gave its number back
-        (``Tracker.mark_return``). Like the raise, it is not part of the action.
+        When its system holds no numbered sig or child any more (``naming.restart_hole_numbers``), or
+        a return hole gave its number back (``Tracker.mark_return``). The counter moves to the next
+        epoch of ``hole_mark``, so the value still goes up and wins the merge on a cloud map.
+        ``next_hole`` stays: protocol 2 peers keep counting. Like the raise, it is not part of the action.
         """
         require_integer(system_id, "system_id", minimum=1)
-        require_integer(value, "value", minimum=0)
-        self.database.execute("UPDATE systems SET next_hole=? WHERE id=?", (value, system_id))
+        if not 0 <= require_integer(value, "value", minimum=0) < HOLE_EPOCH:
+            raise ValueError(f"value must be below {HOLE_EPOCH}, got {value}")
+        self.database.execute("UPDATE systems SET hole_mark = (hole_mark / ? + 1) * ? + ? WHERE id=?",
+                              (HOLE_EPOCH, HOLE_EPOCH, value, system_id))
 
     def _touch(self, entity: str, key: Any) -> None:
         """Remember an entity's row before the open batch first changes it."""

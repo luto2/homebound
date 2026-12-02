@@ -315,7 +315,7 @@ def test_stored_names_and_the_static_flag_go_only_to_a_peer_that_knows_them() ->
     whole batch, and an old client keeps asking for it again), so the version gate strips them.
     """
     gated = set(GATED_FIELDS["system"])
-    assert gated == {"label", "static", "next_hole", "cut_off_at"} and gated <= set(FIELDS["system"])
+    assert gated == {"label", "static", "next_hole", "cut_off_at", "hole_mark"} and gated <= set(FIELDS["system"])
     store = Store(":memory:")
     actions: list = []
     store.listeners.append(actions.append)
@@ -388,7 +388,7 @@ def test_a_number_another_sig_has_already_goes_to_the_next_free_one() -> None:
     ops, settled = settle(state, batch)
     assert [item.fields["hole_index"] for item in ops[:2]] == [4, 3]           # 2 is taken; 3 is free, so it stays
     assert settled == {'signature:[1, "BBB-200"]': {"hole_index": 4}}
-    assert (ops[2].entity, ops[2].key, ops[2].fields) == ("system", 1, {"next_hole": 4})
+    assert (ops[2].entity, ops[2].key, ops[2].fields) == ("system", 1, {"next_hole": 4, "hole_mark": 4})
     state.apply_batch(ops)
     assert state.get("system", 1).fields["next_hole"] == 4
     assert batch[0].fields["hole_index"] == 2                                  # the input isn't changed

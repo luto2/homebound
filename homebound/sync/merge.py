@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..mapdb.store import HOLE_EPOCH
 from .protocol import CREATED_FIELD, MAX_FIELDS, Op, defaults_left_out, key_text, watched_ids
 
 PLACEMENT = "placement"
@@ -314,7 +315,12 @@ def settle_hole_numbers(state: MapState, ops: list[Op], after: MapState | None =
     for system_id, counter in sorted(raised.items()):
         if after.live("system", system_id):
             sender = ops[numbered[0]]
-            ops.append(Op("system", system_id, {"next_hole": counter}, sender.hlc, sender.client_id))
+            values = {"next_hole": counter}
+            system = after.get("system", system_id)
+            mark = (system.fields.get("hole_mark") or 0) if system is not None else 0
+            if counter < HOLE_EPOCH and mark % HOLE_EPOCH < counter:
+                values["hole_mark"] = mark - mark % HOLE_EPOCH + counter   # the same number in its epoch
+            ops.append(Op("system", system_id, values, sender.hlc, sender.client_id))
     return ops, settled
 
 

@@ -2,7 +2,7 @@
 
 - **Audience:** someone who does not know the code yet: the owner, contributors and coding agents.
 - **Scope:** how the parts of Homebound fit together, what each owns and what it must never do. The file behind a feature is in [`code-map.md`](code-map.md); how to use the app is in the [user guide](user/README.md).
-- **Kept current:** checked against `ece8567` (2026-11-15). Update it when a part is added or removed, when data starts to flow a new way, or when the sync protocol number changes (now protocol 2, the oldest accepted is 1).
+- **Kept current:** checked against `eaac143` (2026-12-02). Update it when a part is added or removed, when data starts to flow a new way, or when the sync protocol number changes (now protocol 3, the oldest accepted is 1).
 
 ## The parts
 
@@ -23,7 +23,7 @@ flowchart LR
     scout["EVE-Scout"] --> state
     esi["ESI"] -->|"only for a shared name"| state
     state <--> sync["Sync client<br/>homebound/sync"]
-    sync <-->|"WebSocket, protocol 2"| server["Sync server<br/>homebound_server"]
+    sync <-->|"WebSocket, protocol 3"| server["Sync server<br/>homebound_server"]
     sde["EVE SDE, Wanderer, anoik"] -->|"built once"| universe
 ```
 

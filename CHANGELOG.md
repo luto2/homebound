@@ -8,6 +8,10 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ## Unreleased
 
+### Changed
+
+- Cloud maps also number an empty system's holes from 1 again, as local maps do.
+
 ## 1.0.7 (2026-12-02)
 
 ### Added

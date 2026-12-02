@@ -28,7 +28,7 @@ from .maps import MapError, Maps
 from .prune import prune_ops
 
 log = logging.getLogger("homebound.server")
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 RECEIVER_LINK_MINUTES = 30
 RETENTION_DAYS = 365           # payment records etc. after an account is deleted (privacy policy §7)
 
