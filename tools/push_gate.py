@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_scope  # noqa: E402  (tools/ is not a package)
+import jev_review  # noqa: E402
 
 REPO = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            cwd=Path(__file__).resolve().parent, check=True).stdout.strip())
@@ -221,6 +222,49 @@ def reviewer(name: str, prompt: str, sha: str, base: str, files: list[str], work
     return verdict["verdict"] == "pass" and not verdict["findings"], findings or "no findings"
 
 
+# ---------------------------------------------------------------- Jev shadow review (tools/jev_review.py)
+
+JEV_LOG = STATE / "jev-shadow.jsonl"
+COMPARE_SCHEMA = json.dumps({
+    "type": "object",
+    "properties": {"match": {"type": "string", "enum": ["yes", "partly", "no"]},
+                   "only_sonnet": {"type": "array", "items": {"type": "string"}},
+                   "only_jev": {"type": "array", "items": {"type": "string"}},
+                   "notes": {"type": "string"}},
+    "required": ["match", "only_sonnet", "only_jev", "notes"],
+})
+COMPARE_PROMPT = """Two reviewers checked the same change for bad tests. Compare their findings. A finding
+matches when both name the same test (or the same untested behaviour) for the same kind of problem. Jev only
+judges changed test functions; it never reports untested behaviour, so list those Sonnet findings under
+only_sonnet but say so in notes. Jev's "unsure" entries are neither findings nor passes.
+
+Sonnet reviewer (verdict {sonnet_verdict}):
+{sonnet}
+
+Jev:
+{jev}
+"""
+
+
+def compare_with_jev(sha: str, shadow, sonnet: tuple[bool, str]) -> None:
+    """Append Jev's verdict, Sonnet's and Haiku's comparison of the two to JEV_LOG. Never affects the gate."""
+    entry: dict = {"sha": sha, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                   "sonnet": {"passed": sonnet[0], "findings": sonnet[1]}}
+    try:
+        entry["jev"] = shadow.result()
+        say("jev shadow: comparing with the Sonnet reviewer (haiku)")
+        prompt = COMPARE_PROMPT.format(sonnet_verdict="pass" if sonnet[0] else "fail", sonnet=sonnet[1],
+                                       jev=json.dumps(entry["jev"], indent=1))
+        cmd = ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--output-format", "json",
+               "--tools", "", "--json-schema", COMPARE_SCHEMA, "--", prompt]
+        _, out = run(cmd, REPO, {"PUSH_GATE_INNER": "1"}, timeout=5 * 60)
+        entry["comparison"] = json.loads(out.strip().splitlines()[-1])["structured_output"]
+    except Exception as e:  # noqa: BLE001 - shadow mode: a broken Jev or Haiku run is logged, never a gate failure
+        entry["error"] = repr(e)
+    with JEV_LOG.open("a") as log:
+        log.write(json.dumps(entry) + "\n")
+
+
 # ---------------------------------------------------------------- gate
 
 def make_worktree(sha: str) -> Path:
@@ -273,14 +317,17 @@ def check(sha: str, with_ci: bool = False) -> tuple[bool, str]:
                     skipped.append(f"reviewer: {name} (nothing in the diff for it)")
         if with_ci and not stamp(sha, ci=True).exists():
             jobs["GitHub CI"] = lambda: github_ci(sha)
-        with ThreadPoolExecutor(len(jobs)) as pool:
+        with ThreadPoolExecutor(len(jobs) + 1) as pool:
             futures = {name: pool.submit(job) for name, job in jobs.items()}
+            shadow = pool.submit(jev_review.review, worktree, base, sha) if "reviewer: test-quality" in jobs else None
             results = {}
             for name, future in futures.items():
                 try:
                     results[name] = future.result()
                 except Exception as e:  # noqa: BLE001 - a crashed step is a failed step, never a silent pass
                     results[name] = (False, f"crashed: {e!r}")
+            if shadow:
+                compare_with_jev(sha, shadow, results["reviewer: test-quality"])
     finally:
         git("worktree", "remove", "--force", str(worktree), check=False)
 

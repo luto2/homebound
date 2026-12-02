@@ -9,3 +9,6 @@ graphify-out/
 
 # private operator notes, never committed
 docs/private/
+
+# local secrets (JEV_API_KEY for the push gate)
+.env
