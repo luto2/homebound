@@ -8,10 +8,6 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ## Unreleased
 
-### Changed
-
-- Cloud maps also number an empty system's holes from 1 again, as local maps do.
-
 ## 1.0.7 (2026-12-02)
 
 ### Added
@@ -26,7 +22,7 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 - Marking the return hole frees its number. A new option in Settings → Naming moves the other sigs' numbers down.
 - The overlay lists systems in bookmark order: A → Z, then 1 → 9.
 - The route strip draws high-, low- and null-sec as squares, even through a wormhole.
-- On a local map, a system with no holes left numbers them from 1 again.
+- A system with no holes left numbers them from 1 again, on local and cloud maps.
 
 ## 1.0.6 (2026-11-16)
 
