@@ -7,7 +7,7 @@ import pytest
 
 import homebound.mapdb.store as store_module
 from conftest import HOME, UNIVERSE, pick_system
-from homebound.mapdb.store import (LIFETIME_4H, Connection, KillSummary, Signature, Store, ZkillStats, map_stats,
+from homebound.mapdb.store import (HOLE_EPOCH, LIFETIME_4H, Connection, KillSummary, Signature, Store, ZkillStats, map_stats,
                                    needs_migration, utc_now_iso)
 
 JITA = UNIVERSE.by_name("Jita").id
@@ -415,6 +415,35 @@ def test_next_hole_only_goes_up(store) -> None:
     store.add_system(JITA, hole_index=7)                 # no parent: no hole of anyone
     store.update_signature(HOME.id, "ABC-123", hole_index=1)   # gone: nothing written
     assert store.system(HOME.id).next_hole == 5
+    assert (store.system(HOME.id).hole_mark, store.system(HOME.id).hole_counter) == (5, 5)
+
+
+def test_the_hole_counter_restarts_in_a_new_epoch(store) -> None:
+    """set_hole_counter moves hole_mark to the next epoch (a higher value); a raise, undo too, stays in it."""
+    store.upsert_signature(Signature(HOME.id, "ABC-123", "wormhole", hole_index=4))
+    store.set_hole_counter(HOME.id, 0)
+    assert (store.system(HOME.id).hole_mark, store.system(HOME.id).hole_counter) == (HOLE_EPOCH, 0)
+    with store.batch() as action:
+        store.update_signature(HOME.id, "ABC-123", hole_index=2)
+    assert store.system(HOME.id).hole_mark == HOLE_EPOCH + 2
+    store.undo(action)                                   # 4 is back, so the counter covers it again
+    assert (store.system(HOME.id).hole_mark, store.system(HOME.id).next_hole) == (HOLE_EPOCH + 4, 4)
+    with pytest.raises(ValueError):
+        store.set_hole_counter(HOME.id, HOLE_EPOCH)
+
+
+def test_an_old_map_gets_its_hole_mark_from_next_hole(tmp_path) -> None:
+    """A map file from before hole_mark starts in epoch 0 at the counter it had."""
+    path = tmp_path / "old.db"
+    store = Store(path)
+    store.add_system(HOME.id)
+    store.database.execute("UPDATE systems SET next_hole = 5")
+    store.database.execute("ALTER TABLE systems DROP COLUMN hole_mark")
+    store.database.commit()
+    store.close()
+    store = Store(path)
+    assert (store.system(HOME.id).hole_mark, store.system(HOME.id).hole_counter) == (5, 5)
+    store.close()
 
 
 def test_undoing_a_removal_whose_parent_is_gone_keeps_the_number(store) -> None:
