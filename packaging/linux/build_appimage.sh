@@ -6,13 +6,17 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 APPDIR=build/AppDir
 TOOL="${APPIMAGETOOL:-build/appimagetool-x86_64.AppImage}"
+TOOL_VERSION=1.9.1          # with its checksum: a new version changes both lines
+TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 [ -x dist/homebound/homebound ] || { echo "dist/homebound is missing: run PyInstaller first" >&2; exit 1; }
 VERSION="$(dist/homebound/homebound --version | awk '{print $2}')"
 if [ ! -x "$TOOL" ]; then
     mkdir -p build
-    curl -fsSL -o "$TOOL" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-    chmod +x "$TOOL"
+    curl -fsSL -o "$TOOL.download" "https://github.com/AppImage/appimagetool/releases/download/$TOOL_VERSION/appimagetool-x86_64.AppImage"
+    echo "$TOOL_SHA256  $TOOL.download" | sha256sum --check --quiet
+    chmod +x "$TOOL.download"
+    mv "$TOOL.download" "$TOOL"
 fi
 
 rm -rf "$APPDIR"

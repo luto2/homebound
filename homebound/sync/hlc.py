@@ -14,6 +14,7 @@ from ..validation import require_text
 HLC_PATTERN = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{4}$")
 MAX_COUNTER = 0xFFFF
 MAX_DRIFT_MS = 60_000          # a remote clock further ahead than this is not followed
+MAX_AHEAD_MS = 24 * 3600 * 1000     # the server refuses a stamp further ahead than this
 
 
 def format_hlc(milliseconds: int, counter: int) -> str:
@@ -71,11 +72,14 @@ class HybridClock:
     def tick(self) -> str:
         """Return a new value, greater than every value before it.
 
+        Unless the wall clock was set back by more than a day: values from before that are ones the
+        server refuses, so the clock starts again from the right time.
+
         Returns:
             The HLC value for a local event.
         """
         physical = self.now_ms()
-        if physical > self.milliseconds:
+        if physical > self.milliseconds or self.milliseconds > physical + MAX_AHEAD_MS:
             self.milliseconds, self.counter = physical, 0
         else:
             self._bump()

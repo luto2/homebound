@@ -62,6 +62,20 @@ CREATE TABLE IF NOT EXISTS link_codes (               -- lets a logged-in app st
     account_id INTEGER NOT NULL REFERENCES accounts(id),
     expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_links (            -- an alt that proved itself; its app still has to claim it
+    code_hash  TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),   -- the only account that may claim it
+    char_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    owner_hash TEXT NOT NULL,
+    corp_id    INTEGER,
+    state      TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS transfer_checks (          -- characters that may have been sold and haven't logged in since
+    char_id     INTEGER PRIMARY KEY,
+    quarantined INTEGER NOT NULL DEFAULT 0            -- the account logged in with another one: gives no access
+);
 CREATE TABLE IF NOT EXISTS corporations (
     corp_id    INTEGER PRIMARY KEY,
     name       TEXT,

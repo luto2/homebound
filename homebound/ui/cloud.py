@@ -16,7 +16,7 @@ from ..sync.login import LoopbackLogin
 from . import menus
 from .dialogs import BaseDialog, PromptDialog, danger_button
 from .sync_manager import SyncManager
-from .widgets import help_label, isk
+from .widgets import help_label, isk, plain_label
 
 ROLE_LABELS = {"owner": "Owner", "manager": "Manager", "editor": "Editor", "viewer": "Viewer"}
 ACCESS_LABELS = {"alliance": "Alliance", "corp": "Corporation", "char": "Character"}
@@ -29,7 +29,7 @@ def short_date(text: str | None) -> str:
 
 def error_label() -> QLabel:
     """A hidden line for server errors."""
-    label = QLabel()
+    label = plain_label()
     label.setProperty("role", "error")
     label.setWordWrap(True)
     label.hide()
@@ -226,7 +226,7 @@ class MembersDialog(BaseDialog):
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
             names = ", ".join(member["names"]) or f"Account {member['account_id']}"
-            layout.addWidget(QLabel(names + (" (you)" if member["account_id"] == me else "")), 1)
+            layout.addWidget(plain_label(names + (" (you)" if member["account_id"] == me else "")), 1)
             can_change = (member["role"] != "owner" and member["account_id"] != me and
                           (mine == "owner" or (mine == "manager" and member["role"] in ("editor", "viewer"))))
             if can_change:
@@ -273,7 +273,7 @@ class MembersDialog(BaseDialog):
             row = QWidget()
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
-            layout.addWidget(QLabel(f"{ACCESS_LABELS[entry['kind']]}: {entry.get('name') or entry['id']}"), 1)
+            layout.addWidget(plain_label(f"{ACCESS_LABELS[entry['kind']]}: {entry.get('name') or entry['id']}"), 1)
             if can_manage:
                 remove = QToolButton()
                 remove.setText("✕")
@@ -394,7 +394,8 @@ class AccountDialog(BaseDialog):
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.addWidget(QLabel(character["name"]), 1)
+            row_layout.addWidget(plain_label(character["name"] + (
+                " · log in with it again" if character.get("needs_login") else "")), 1)
             if len(account["characters"]) > 1:
                 unlink = QToolButton()
                 unlink.setText("Unlink")
@@ -420,8 +421,8 @@ class AccountDialog(BaseDialog):
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             current = session["id"] == sessions["current"]
-            row_layout.addWidget(QLabel(f"{session['device'] or 'Device'}{' (this one)' if current else ''} · "
-                                        f"last used {short_date(session['last_used_at'])}"), 1)
+            row_layout.addWidget(plain_label(f"{session['device'] or 'Device'}{' (this one)' if current else ''} · "
+                                             f"last used {short_date(session['last_used_at'])}"), 1)
             if not current:
                 out = QToolButton()
                 out.setText("Sign out")
@@ -555,7 +556,7 @@ class CloudMenu(QObject):
         prompt = PromptDialog(self.window, "Join a cloud map", "The map is added to your map menu. "
                               "A local map with the same home stays as it is.", "Invite code",
                               validate=lambda text: (len(text.strip()) >= 6, "Paste the code you were sent"),
-                              primary=lambda text: "Join", placeholder="INV-XXXXXX")
+                              primary=lambda text: "Join", placeholder="INV-XXXXXXXXXXXX")
         if prompt.exec() != QDialog.DialogCode.Accepted:
             return
         try:

@@ -8,6 +8,7 @@ from ..theme.tokens import PIXELS, color, font
 from . import menus
 from ..mapping.scan_status import age_text
 from .state import AppState
+from .widgets import plain_tooltip
 
 ROW_HEIGHT = 44
 # the colour of each presence ("● online" client open, "◐ recent" log only, "○ offline")
@@ -122,7 +123,7 @@ class CharacterDock(QListWidget):
         for row in rows:
             list_item = QListWidgetItem()
             list_item.setData(Qt.ItemDataRole.UserRole, row)
-            list_item.setToolTip(f"{row[1]} ({row[0]}) · {self.app_state.presence_detail(row[0])}")
+            list_item.setToolTip(plain_tooltip(f"{row[1]} ({row[0]}) · {self.app_state.presence_detail(row[0])}"))
             self.addItem(list_item)
         return len(rows)
 

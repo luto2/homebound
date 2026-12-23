@@ -2,6 +2,7 @@
 import copy
 import importlib
 import sys
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -24,7 +25,7 @@ from ..universe.db import SIZE_NAMES, SIZES, TRADE_HUBS
 from ..validation import require_integer, require_text, require_type
 from .dialogs import PromptDialog, RestoreBackupDialog
 from .state import AppState
-from .widgets import RadioCard, caption, help_label
+from .widgets import Html, RadioCard, caption, help_label
 
 # the KWin script functions; Linux only, since they come with the D-Bus backend
 kwin = None if sys.platform == "win32" else importlib.import_module("homebound.platform.focus_linux")
@@ -355,7 +356,7 @@ class SettingsDialog(QDialog):
         on_map = state.store.has_system(system_id)
         prompt = PromptDialog(
             self, "Delete remembered name",
-            f"<b>{name}</b> · {system.name if system else system_id}",
+            Html(f"<b>{escape(name)}</b> · {system.name if system else system_id}"),
             "Type the name to confirm", validate=lambda text: (text == name, f"Type {name} exactly"),
             primary="Delete", hint=("It is also cleared on the map, so the system shows its number again."
                                     if on_map else "The system isn't on the map; the name is just forgotten."))

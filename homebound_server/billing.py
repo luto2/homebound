@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from .access import account_owners
 from .db import Database, iso, parse_iso, utc_now
-from .maps import Maps
+from .maps import MANAGE_ROLES, Maps
 
 TRIAL_DAYS = 3
 TRIAL_SEATS = 3
@@ -334,7 +334,10 @@ class Billing:
         return state
 
     def status(self, map_id: str, account_id: int) -> dict:
-        """Return the billing part of a map's ``status`` message."""
+        """Return the billing part of a map's ``status`` message.
+
+        The payer's balance and code go to the owner and managers only.
+        """
         payer_id = self.db.value("SELECT payer_id FROM maps WHERE id=?", (map_id,))
         if payer_id is None:
             return {"state": "deleted", "read_only_reason": "This map no longer exists."}
@@ -354,9 +357,11 @@ class Billing:
         elif state == "trial":
             warning = f"Free trial until {row['trial_until']}."
         payer = self.db.required("SELECT kind FROM payers WHERE id=?", (payer_id,))
-        return {"state": state, "paid_until": row["paid_until"], "warning": warning, "read_only_reason": reason,
-                "price_month": prices.get(map_id, 0), "payer_code": row["code"], "payer_kind": payer["kind"],
-                "balance": round(row["balance_isk"])}
+        status = {"state": state, "paid_until": row["paid_until"], "warning": warning, "read_only_reason": reason,
+                  "price_month": prices.get(map_id, 0), "payer_kind": payer["kind"]}
+        if self.maps.role(map_id, account_id) in MANAGE_ROLES:
+            status |= {"payer_code": row["code"], "balance": round(row["balance_isk"])}
+        return status
 
     # ------------------------------------------------------------ payments
     def match(self, entry: dict) -> int | None:

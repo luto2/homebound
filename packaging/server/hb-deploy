@@ -7,12 +7,15 @@
 # master to it, syncs the venv and restarts homebound-sync. A client-only release is skipped. Map data (universe.sqlite) that the checked-out code can't read, after a
 # schema change, is rebuilt before the restart. If the new version doesn't answer /api/health, it goes back to the old
 # commit, tells Discord (HB_DISCORD_WEBHOOK) and skips that release until a newer one is published.
+# A release deploys only when its commit is on the branch at origin, which needs a merged pull request; a tag alone
+# doesn't count. With HB_DEPLOY_SIGNERS set (an ssh allowed_signers file), its tag must be signed by one of them too.
 # Holds deploys from 10:55 to 11:35 UTC, so the ESI pulls after EVE's downtime aren't interrupted.
 set -u
 REPO=${HB_DEPLOY_REPO:-/opt/homebound}
 BRANCH=${HB_DEPLOY_BRANCH:-master}
 GITHUB_REPO=${HB_DEPLOY_GITHUB_REPO:-luto2/homebound}
 HEALTH=${HB_DEPLOY_HEALTH_URL:-http://127.0.0.1:8080/api/health}
+SIGNERS=${HB_DEPLOY_SIGNERS:-}
 STATE=${STATE_DIRECTORY:-/var/lib/homebound-deploy}
 SKIP="$STATE/skip"          # the commit that failed or can't be fast-forwarded to; not tried again
 PROBLEM="$STATE/problem"    # the last problem told to Discord, so it's told once, not every 5 minutes
@@ -115,9 +118,19 @@ fi
 if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]; then
     problem "Homebound deploy: $REPO has local changes (see git status there). Nothing deployed."
 fi
-if ! git -C "$REPO" fetch --quiet origin "refs/tags/$tag:refs/tags/$tag"; then
+if ! git -C "$REPO" fetch --quiet origin "refs/tags/$tag:refs/tags/$tag" "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
     echo "git fetch failed; trying again next run"
     exit 0
+fi
+if [ "$(git -C "$REPO" rev-parse "refs/tags/$tag^{commit}")" != "$remote" ]; then
+    echo "tag $tag moved while it was fetched; trying again next run"
+    exit 0
+fi
+if ! git -C "$REPO" merge-base --is-ancestor "$remote" "refs/remotes/origin/$BRANCH"; then
+    problem "Homebound deploy: release $tag ($(short "$remote")) isn't on $BRANCH at origin. Nothing deployed."
+fi
+if [ -n "$SIGNERS" ] && ! git -C "$REPO" -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-tag "$tag" 2>/dev/null; then
+    problem "Homebound deploy: the tag $tag ($(short "$remote")) has no signature of an allowed signer. Nothing deployed."
 fi
 # Only a release that bumps the server's VERSION deploys; a client-only release leaves the server alone.
 # When either version can't be read, it deploys, and the health check guards the result.

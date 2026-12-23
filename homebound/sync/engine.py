@@ -18,13 +18,14 @@ from .protocol import GATED_PRESENCE_FIELDS, MIN_PROTOCOL, PROTOCOL, ops_for_pee
 
 log = logging.getLogger("homebound.sync")
 BACKFILL_PROTOCOL = 2                  # the protocol that added the name fields the backfill sends
-REVERT_CODES = ("conflict", "read_only", "forbidden", "invalid", "too_large")
+REVERT_CODES = ("conflict", "read_only", "forbidden", "invalid", "too_large", "clock_ahead")
 NOTICES = {
     "conflict": "Someone else mapped that first; your version was replaced.",
     "read_only": "Not saved: you can no longer edit this map.",
     "forbidden": "Not saved: your role doesn't allow that change.",
     "invalid": "A change couldn't be synced and was dropped.",
     "too_large": "A change was too large to sync and was dropped.",
+    "clock_ahead": "Not saved: this computer's clock is more than a day ahead. Set it right and try again.",
 }
 
 

@@ -20,6 +20,7 @@ from .activity_list import ActivityList
 from .scan_lists import ShipList, StructureList
 from .signature_table import SignatureTable
 from .state import AppState
+from .widgets import plain_label
 
 OWNER_SLOTS = 10
 NOTES_SAVE_DELAY_MS = 600
@@ -208,7 +209,7 @@ class SystemPanel(QWidget):
         row.addWidget(self.selected_note)
         row.addWidget(self.system_name_label)
         body.addLayout(row)
-        self.location_label = QLabel()
+        self.location_label = plain_label()
         self.location_label.setProperty("role", "help")
         self.location_label.setWordWrap(True)
         body.addWidget(self.location_label)
@@ -232,7 +233,7 @@ class SystemPanel(QWidget):
         body.addLayout(owner_row)
 
         zkill_row = QHBoxLayout()
-        self.zkill = QLabel()
+        self.zkill = plain_label()
         self.zkill.setProperty("role", "mono")
         self.zkill.setWordWrap(True)   # long zKill lines wrap instead of widening the dock
         self.zkill_refresh = QPushButton("Refresh")

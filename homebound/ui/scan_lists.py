@@ -24,6 +24,7 @@ from . import menus
 from .activity_list import ActivityHeader
 from .dialogs import BaseDialog, danger_button
 from .state import AppState
+from .widgets import plain_tooltip
 
 ROW_HEIGHT = int(PIXELS["size-row"])
 MAX_SHIP_ROWS = 12                     # rows shown before the list scrolls
@@ -246,7 +247,7 @@ class StructureList(FoldingList):
         for structure in structures:
             item = QListWidgetItem(f"{structure.type_name} {structure.name}")
             item.setData(Qt.ItemDataRole.UserRole, structure)
-            item.setToolTip(self.tooltip(structure))
+            item.setToolTip(plain_tooltip(self.tooltip(structure)))
             self.list.addItem(item)
         self.header.count = len(structures)
         missing = sum(1 for structure in structures if structure.state == "missing")

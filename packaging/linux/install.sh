@@ -57,6 +57,13 @@ install() {
     # Download next to the target and move it in, so a running Homebound or a broken download
     # never leaves a half-written file behind.
     curl -fL -o "$BIN.download" "$url"
+    # The release lists the SHA-256 of each of its files; a download that doesn't match is thrown away.
+    expected=$(curl -fsSL "${url%/*}/SHA256SUMS" | awk -v name="${url##*/}" '$2 == name || $2 == "*" name { print $1 }') || true
+    actual=$(sha256sum "$BIN.download" | cut -d' ' -f1)
+    if [ -z "${expected:-}" ] || [ "$expected" != "$actual" ]; then
+        rm -f "$BIN.download"
+        fail "the download doesn't match the release's checksum. Nothing was installed; please try again."
+    fi
     chmod +x "$BIN.download"
     mv -f "$BIN.download" "$BIN"
 

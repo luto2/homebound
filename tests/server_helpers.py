@@ -3,7 +3,7 @@ from urllib.parse import parse_qs, urlparse
 
 from starlette.testclient import TestClient
 
-from conftest import UNIVERSE
+from conftest import HOME, UNIVERSE
 from homebound.sync.hlc import format_hlc
 from homebound_server.app import create_app
 from homebound_server.config import Config
@@ -22,11 +22,19 @@ class Harness:
         self.service = Service(self.config, eve=self.eve, universe=UNIVERSE)
         self.client = TestClient(create_app(self.service))
 
-    def login(self, char_id: int, name: str, link: str | None = None, device: str = "test") -> str:
-        """Run the whole loopback login for a character and return the session token."""
+    def login(self, char_id: int, name: str, link: str | None = None, device: str = "test",
+              token: str | None = None) -> str:
+        """Run the whole loopback login for a character and return the session token.
+
+        ``token`` is the session the app has already; linking an alt (``link``) needs it.
+        """
         code = self.login_code(char_id, name, link)
-        return self.client.post("/api/login/exchange", json={"code": code, "state": "client-state",
-                                                             "device": device}).json()["token"]
+        return self.exchange(code, token, device=device).json()["token"]
+
+    def exchange(self, code: str, token: str | None = None, state: str = "client-state", device: str = "test"):
+        """Trade a one-time code as the app does, with the session it has already (if any); returns the response."""
+        return self.client.post("/api/login/exchange", json={"code": code, "state": state, "device": device},
+                                headers={"Authorization": f"Bearer {token}"} if token else {})
 
     def login_code(self, char_id: int, name: str, link: str | None = None) -> str:
         """Run the browser half of the loopback login and return the one-time code the app gets."""
@@ -112,6 +120,19 @@ class Socket:
     def close(self) -> None:
         """Close the socket."""
         self.context.__exit__(None, None, None)
+
+
+def setup_map(harness: Harness, isk: float = 1e9, role: str = "editor"):
+    """Kira owns a map with home on it; Bob is invited as an editor (or ``role``). Returns (map, kira token, bob token)."""
+    kira = harness.login(91000001, "Kira")
+    bob = harness.login(91000002, "Bob")
+    harness.credit(kira, isk)
+    map_id = harness.make_map(kira, [system_op(HOME.id, 1, "aaaaaaaa", notes="home"),
+                                     {"e": "setting", "k": "home_system", "f": {"value": HOME.name},
+                                      "hlc": format_hlc(1, 0), "c": "aaaaaaaa", "full": True}])
+    code = harness.api("POST", f"/api/maps/{map_id}/invites", kira, json={"role": role}).json()["code"]
+    assert harness.api("POST", f"/api/invites/{code}/accept", bob).json()["role"] == role
+    return map_id, kira, bob
 
 
 def system_op(system_id: int, ms: int, client: str, parent=None, hole=None, full=True, **fields) -> dict:

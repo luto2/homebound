@@ -2,7 +2,7 @@
 
 - **Audience:** anyone building or changing the Linux packages.
 - **Scope:** the AppImage and the AUR package, the desktop entry and the code that has to agree with them. The shared build is in [`../README.md`](../README.md).
-- **Kept current:** checked against `cb566b0` (2026-11-15). Update it when the AppImage scripts, the desktop entry or the install script change.
+- **Kept current:** checked against `eb79c30` (2026-12-23). Update it when the AppImage scripts, the desktop entry or the install script change.
 
 The Linux packages are an AppImage and an AUR package.
 

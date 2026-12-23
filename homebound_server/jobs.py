@@ -19,6 +19,7 @@ log = logging.getLogger("homebound.server")
 
 # (job, seconds between runs, runs in a thread because it calls ESI or Discord)
 SCHEDULE = [
+    ("close_ended_sessions", 30, False),
     ("expire_presence", 60, False),
     ("prune", 600, False),
     ("sweep_billing", 3600, False),
@@ -44,6 +45,7 @@ DOWNTIME_RETRY = clock(11, 30)                    # UTC; one more pull if ESI wa
 def run_job(service: Service, name: str):
     """Run one job by name (also used by the admin CLI)."""
     jobs: dict[str, Callable[[], object]] = {
+        "close_ended_sessions": service.close_ended_sessions,
         "expire_presence": service.hub.expire_presence,
         "prune": service.prune,
         "sweep_billing": service.sweep_billing,

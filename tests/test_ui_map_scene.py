@@ -200,6 +200,14 @@ class TestSystemNode:
         assert "Owner: ABCD friends" in tip and "Here: Pilot One" in tip and "Unconfirmed" not in tip
         assert HOME.region in tip
 
+    def test_tooltip_shows_tags_from_other_members_as_text(self, state, scene) -> None:
+        """A name, ticker or note with an <img> in it must not load anything."""
+        image = "<img src='//host/share'>"
+        state.store.update_system(HOME.id, custom_name=image, owner_ticker=image, owner_note=image)
+        node = scene.nodes[HOME.id]
+        node.refresh()
+        assert "<img" not in node.toolTip() and node.toolTip().count("&lt;img") == 3
+
     def test_tooltip_effect(self, state, scene) -> None:
         """A system with an effect names the effect in its tooltip."""
         with_effect = next(system for system in UNIVERSE.all_systems() if system.effect and system.id != HOME.id)

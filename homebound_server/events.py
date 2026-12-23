@@ -223,7 +223,9 @@ class Events:
                     response = client.post(self.webhook, json=message)
                     response.raise_for_status()
                 except httpx.HTTPError as error:
-                    log.warning("Discord webhook failed: %s", error)
+                    # not the error's own text: it has the webhook's URL, which is a secret
+                    status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+                    log.warning("Discord webhook failed: %s", status)
                     self.db.execute("UPDATE admin_events SET attempts = attempts + 1 WHERE id=?", (row["id"],))
                     break
                 self.db.execute("UPDATE admin_events SET sent_at=? WHERE id=?", (iso(utc_now()), row["id"]))

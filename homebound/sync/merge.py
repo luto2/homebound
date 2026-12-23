@@ -153,8 +153,11 @@ class MapState:
         return {key: state for (entity, key), state in self.entities.items() if entity == "system" and state.exists}
 
     def overlay(self) -> "MapState":
-        """Return a copy to try a batch on without touching this state."""
-        return MapState({key: copy.deepcopy(state) for key, state in self.entities.items()})
+        """Return a copy to try a batch on without touching this state.
+
+        The entities themselves are shared: :func:`apply_op` never changes one, it returns a new one.
+        """
+        return MapState(self.entities)
 
 
 # ---------------------------------------------------------------- server-side checks

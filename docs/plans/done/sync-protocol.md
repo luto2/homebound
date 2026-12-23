@@ -56,6 +56,7 @@ What a version added to the ops is listed in `protocol.GATED_FIELDS` and `GATED_
 | S→C | `bye` | `reason` (`session_revoked`, `server_restart`, `upgrade_required`) | the socket then closes |
 
 - `client_id` is the tie-breaker in `(hlc, client_id)`. It must be unique for each install, not each account.
+- A socket ends with its session: signing out sends `bye` at once, and a job every 30 s catches a suspended account, an expired session and a re-login that is due (`Service.close_ended_sessions`).
 - The client sends a `ping` every 30 s. The server drops a socket that has been silent for 90 s.
 - `server_time` lets the client limit its HLC drift. The client warns if its clock is more than 60 s off.
 
@@ -69,7 +70,7 @@ What a version added to the ops is listed in `protocol.GATED_FIELDS` and `GATED_
 | S→C | `ack` | `re`, `map`, `batch_id`, `seq`, `stamped{}` | — |
 | S→C | `reject` | `re`, `map`, `batch_id`, `code`, `detail`, `current[]` | — |
 | S→C | `ops` | `map`, `seq`, `batch_id`, `by` (account ID), `ops[]`, `stamped{}` | — |
-| S→C | `status` | `map`, `role`, `state`, `paid_until`, `warning`, `price_month`, `read_only_reason` | — |
+| S→C | `status` | `map`, `role`, `state`, `paid_until`, `warning`, `price_month`, `read_only_reason`; for the owner and managers also `balance` and `payer_code` | — |
 | S→C | `members` | `map`, `members[]` | sent on join and on every change |
 
 - **`ack.stamped`** carries the server's times (`added_at`, `created_at`, `lifetime_set_at`) for new entities in the batch. The client writes them over its placeholder values (plan §3, "Server time").
@@ -151,6 +152,7 @@ The server checks these, in this order, before a batch is applied:
 | `conflict` | `push` | Apply `current[]` (§6). |
 | `invalid` | `push` | A client bug. The batch is dropped, logged, and an error toast is shown. It is never retried. |
 | `too_large` | `push` | The app splits the batch if it can, otherwise handles it like `invalid`. |
+| `clock_ahead` | `push`, `POST /api/maps` | Since 2026-12-23: an op is stamped more than 24 h ahead (`hlc.MAX_AHEAD_MS`), which would win every later merge. The app drops the batch, takes the server's version and asks the user to set the clock right. An app from before that keeps the batch in its outbox. |
 | `rate_limited` | any | The app waits `retry_after` seconds, then resends. |
 | `map_deleted` | `join` | The app unlinks the map and keeps it as a local map. |
 | `server_error` | any | The app resends after backoff. |
@@ -162,7 +164,12 @@ The server checks these, in this order, before a batch is applied:
 | message size | 256 KB |
 | ops per batch | 500 |
 | batches per socket | 20 / s burst, 5 / s sustained |
-| presence updates per character | 1 / s |
+| the same presence report again | 1 / s |
+| joins and presence reports per socket | 60 burst, 5 / s sustained (a report that stops sharing always goes through) |
+| time from connecting to `hello` | 10 s |
+| sockets per IP without a `hello` yet | 20 |
+| wrong invite codes per account | 10 / min |
+| HTTP request body | 8 MB |
 | logins / login-code exchanges per IP | 10 / min |
 | sockets per account | 5 |
 | entities per map | 20,000 (far above real use, it only stops abuse) |
@@ -181,7 +188,7 @@ The server checks these, in this order, before a batch is applied:
 |---|---|---|
 | GET | `/login?port&state` | starts SSO (plan §6) |
 | GET | `/sso/callback` | EVE SSO callback |
-| POST | `/api/login/exchange` | one-time code → session token |
+| POST | `/api/login/exchange` | one-time code → session token. The code of a linked alt needs the session token of the account that started the linking; the alt is linked here, not at the callback |
 | POST | `/api/logout` | revoke the current session |
 | GET / DELETE | `/api/sessions[/id]` | list or revoke devices |
 | POST | `/api/sessions/current/defer` | the one-time "Do it later": +36 h before the re-login |

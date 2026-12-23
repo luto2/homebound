@@ -120,6 +120,7 @@ HB_RECEIVER_CHAR_ID=2124836346   # Homebound Billing; the receiver link refuses 
 HB_DISCORD_WEBHOOK=https://discord.com/api/webhooks/…   # admin notifications (cloud-sync-plan §17)
 HB_MUTE_BILLING=0           # 1: no posts for billing state changes
 HB_DISK_WARN_PERCENT=80
+# HB_DEPLOY_SIGNERS=/etc/homebound/allowed_signers   # optional: hb-deploy only takes tags signed by these SSH keys
 HB_FREE_MAPS=alliance:99000001=1,corp:98000001=1   # free maps per owner (alliance|corp|char); alliance: members + executor corp
 HB_HEALTHCHECK_URL=https://hc-ping.com/…   # pinged after each successful wallet poll
 # HB_WORMHOLE_DATA=/var/lib/homebound/wormhole-data.json   # optional: the default, next to HB_DB
@@ -135,7 +136,7 @@ HB_RESTORE_HEALTHCHECK_URL=https://hc-ping.com/…   # the daily restore test re
 - Secrets live only here and in your password manager.
 - The wallet refresh token is stored encrypted with `HB_TOKEN_ENC_KEY` (Fernet), so a leaked DB backup can't read the wallet. Outside dev mode the receiver link refuses to run without the key. Losing the key only means linking the receiver again.
 - Session tokens are random and only their hashes are stored, so no signing key is needed. `/admin/link-wallet` needs a one-time key from `homebound-server admin receiver-link`, so only someone with a shell on the server can start it; there is no `HB_ADMIN_CHAR_IDS`.
-- **Rotation:** if the EVE secret leaks, regenerate it in the EVE developer portal. If `HB_TOKEN_ENC_KEY` leaks, set a new one and run the receiver link again. To log everyone out, delete the rows of the `sessions` table; people log in again with SSO.
+- **Rotation:** if the Discord webhook leaks, delete it in Discord and set the new one. If the EVE secret leaks, regenerate it in the EVE developer portal. If `HB_TOKEN_ENC_KEY` leaks, set a new one and run the receiver link again. To log everyone out, delete the rows of the `sessions` table; people log in again with SSO.
 
 ## 7. Backups and restore
 
@@ -171,6 +172,7 @@ HB_RESTORE_HEALTHCHECK_URL=https://hc-ping.com/…   # the daily restore test re
   3. Waits up to a minute for `/api/health`. If the new version doesn't answer (or the map rebuild fails), it goes back to the old commit, rebuilding the map data for it too if needed, posts to the Discord webhook, and skips that release until a newer one is published.
   - Holds deploys from 10:55 to 11:35 UTC, so the ESI pulls after EVE's downtime aren't interrupted.
   - Refuses (and posts to Discord once) when the checkout isn't on `master`, has local changes, or the release isn't a fast-forward (tagged off another branch, or `master` was rewritten).
+  - Refuses a release whose commit isn't on `master` at GitHub, so a tag alone can't deploy. With `HB_DEPLOY_SIGNERS` set to an SSH `allowed_signers` file, the tag must also be signed by a key in it (`git tag -s` with `gpg.format=ssh`).
   - No tests on the server: the push gate already ran them before the commit reached GitHub, and the server venv has no dev tools.
 - A deploy shows up in Discord as "server started". `journalctl -u homebound-deploy` lists every deploy with its commits.
 - Schema changes: so far the server only adds tables (`CREATE TABLE IF NOT EXISTS` at startup). Numbered migrations recorded in a `schema_version` table are still to be built, before the first change to an existing table.
@@ -184,14 +186,14 @@ HB_RESTORE_HEALTHCHECK_URL=https://hc-ping.com/…   # the daily restore test re
 
 - **External HTTP check** on `GET /api/health`, which returns DB OK, the poller's last run and the version. Use healthchecks.io or a home Uptime Kuma.
 - **Wallet poller** pings healthchecks.io after each successful run. If no ping arrives within 2 h, you get an email. Silent payment failures would lock out paying users, so this check matters most.
-- **Logs:** journald, kept for 14 days. The app logs to stdout. Nothing sensitive is logged: no tokens, and only character IDs.
+- **Logs:** journald, kept for 14 days. The app logs to stdout. Nothing sensitive is logged: no tokens, and only character IDs. The app cuts query strings off its access lines and never logs the Discord webhook's URL; the web server in front has its own access log, which must leave the query string out too (login codes and one-time keys are in it).
 - **Disk:** an alert at 80%. That should never happen at this data size.
 - **Wormhole data** (`GET /api/static-data/wormhole-data.json`, public; [plan](plan-own-wormhole-data.md)): the daily job `refresh_wormhole_data` downloads Wanderer, anoik.is and whtype.info and merges them. The downloads live in `wormhole-sources/` next to the file, because the service can't write the checkout. A source that fails keeps its last download, marked `kept` in the file's `sources` with the error, and the job logs a warning. `curl -s https://homebound.luthopian.de/api/static-data/wormhole-data.json | jq .sources` shows how old each input is. The route answers 503 until the job has run once (it runs on the server's first tick). Run it by hand with `hb-admin run refresh_wormhole_data`.
 
 ## 10. Security checklist
 
 - [ ] SSH key-only login, no root login, cloud firewall in place
-- [ ] Caddy HTTPS with HSTS, and the app bound to `127.0.0.1` only
+- [ ] HTTPS in front (the app sends HSTS and the other security headers itself when `HB_BASE_URL` is https), and the app bound to `127.0.0.1` only
 - [ ] Rate limits in the app, per IP and per account: for logins, WebSocket connects and ops per second
 - [ ] SSO JWT checked against the EVE SSO JWKS (issuer, audience, expiry)
 - [ ] Session tokens signed, with expiry and a revocation list (logout, member removed)
