@@ -3,25 +3,32 @@ from datetime import datetime, timedelta, timezone
 from typing import NoReturn
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QCloseEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QSystemTrayIcon
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QCloseEvent, QHelpEvent, QMouseEvent
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QStyleOptionViewItem, QSystemTrayIcon
 
 from conftest import HOME, SCAN, UNIVERSE, pick_system
+from homebound import routing
 from homebound.backup import list_backups
 from homebound.logs.parser import SystemChange
-from homebound.mapdb.store import Signature, Store
+from homebound.mapdb.store import Signature, Store, Structure
 from homebound.mapping import signature_parser
 from homebound.mapping.naming import rename_system
 from homebound.mapping.tracker import AutoNamed, NamingRequest, UnknownJump
 from homebound.theme.tokens import PIXELS
 from homebound.ui import map_window as map_window_module
+from homebound.ui import route_dock as route_dock_module
+from homebound.ui.character_dock import CharacterDock
 from homebound.ui.dialogs import (AddSystemDialog, ConfirmDeleteMapDialog, ConnectionDialog, NamingDialog,
                                   RenameSystemsDialog, SignatureDialog)
 from homebound.ui.map_window import Legend, MapArea, Scrim, app_mark
+from homebound.ui.route_dock import RouteDock
+from homebound.ui.scan_lists import StructureList
 from homebound.ui.settings_dialog import SettingsDialog
+from homebound.ui.signature_table import COLUMN_NAME, SignatureModel
 from homebound.ui.state import MapOpenError
-from homebound.ui.toast import Glyph
+from homebound.ui.system_panel import SystemPanel
+from homebound.ui.toast import Glyph, Toast
 from homebound.universe.db import System
 from ui_helpers import find_action, isolated_settings, pick, toast_text, write_garbage
 
@@ -1305,3 +1312,58 @@ def test_names_from_other_members_are_escaped_in_rich_labels(window, modal, tmp_
     for dialog in (*dialogs, settings):
         dialog.close()
         dialog.deleteLater()
+
+
+def test_names_from_other_members_are_text_in_every_tooltip_and_label(window, monkeypatch) -> None:
+    """Structure, sig, character, route and connection tooltips, the system panel and toasts show tags as text."""
+    image = "<img src=x>"
+    state, child = window.state, add_child(window)
+    rename_system(state.store, child.id, image)
+    state.store.upsert_structure(Structure(child.id, image, "Home"))
+    state.store.upsert_signature(Signature(child.id, "ABC-123", "data", name=image))
+    state.store.update_connection(state.store.connection(HOME.id, child.id).id, wormhole_type=image)
+    tooltip = Qt.ItemDataRole.ToolTipRole
+    found = {}
+
+    structures = StructureList(state)
+    structures.load(child.id)
+    found["structure"] = structures.list.item(0).toolTip()
+    signatures = SignatureModel(state)
+    signatures.load(child.id)
+    found["signature"] = "".join(signatures.data(signatures.index(row, COLUMN_NAME), tooltip) or ""
+                                 for row in range(signatures.rowCount()))       # the group headers have none
+    monkeypatch.setattr(state, "character_rows", lambda: [(1, image, None, "offline", 1)])
+    characters = CharacterDock(state)
+    found["character"] = characters.item(0).toolTip()
+
+    route = routing.Route(HOME.id, [routing.Hop(child.id, ""), routing.Hop(HOME.id, routing.VIA_WORMHOLE)])
+    monkeypatch.setattr(state, "route_origin", lambda: child.id)
+    monkeypatch.setattr(state, "route_destination_ids", lambda: [HOME.id])
+    monkeypatch.setattr(state, "routes", lambda _origin=None: [route])
+    routes = RouteDock(state)
+    found["route"] = routes.list.item(0).toolTip()
+    delegate, hovered = routes.list.itemDelegate(), []
+    monkeypatch.setattr(delegate, "hop_at", lambda *_: route.hops[0])
+    monkeypatch.setattr(route_dock_module.QToolTip, "showText", lambda _position, text, _view: hovered.append(text))
+    event = QHelpEvent(QEvent.Type.ToolTip, QPoint(1, 1), QPoint(1, 1))
+    assert delegate.helpEvent(event, routes.list, QStyleOptionViewItem(), routes.list.model().index(0, 0))
+    found["route square"] = hovered[0]
+
+    edge = window.scene.edges[edge_id(window, child)]
+    edge.refresh(state.store.connection(HOME.id, child.id))
+    found["connection"] = edge.toolTip()
+    for what, text in found.items():
+        assert "&lt;img" in text and "<img" not in text, what
+
+    panel = SystemPanel(state)
+    monkeypatch.setattr(panel, "zkill_text", lambda: image)
+    panel.set_system(child.id)
+    toast = Toast(window, "info", image, detail=image)
+    labels = [panel.location_label, panel.zkill, routes.origin_label,
+              *(label for label in toast.findChildren(QLabel) if image in label.text())]
+    assert len(labels) == 5
+    for label in labels:
+        assert image in label.text() and label.textFormat() == Qt.TextFormat.PlainText
+    for widget in (structures, characters, routes, panel, toast):
+        widget.close()
+        widget.deleteLater()

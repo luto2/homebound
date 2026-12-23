@@ -4,6 +4,7 @@ import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from conftest import HOME, pick_system
@@ -286,6 +287,30 @@ def test_account_dialog_marks_a_character_that_must_log_in(cloud, monkeypatch) -
     assert "Kira" in texts and "Alt · log in with it again" in texts
     dialog.close()
     dialog.deleteLater()
+
+
+def test_cloud_dialogs_show_names_from_the_server_as_text(cloud, monkeypatch) -> None:
+    """Member, access list, character and device names and the server's errors never become HTML."""
+    from PySide6.QtWidgets import QLabel
+    from homebound.ui.cloud import AccountDialog, MembersDialog, show_error
+    _, kira, *_ = cloud
+    image = "<img src=x>"
+    map_id = kira.active_map_id
+    details = kira.api.map(map_id)
+    details["members"][0]["names"] = [image]
+    details["access"] = [{"kind": "char", "id": 1, "name": image}]
+    account = kira.api.account() | {"characters": [{"char_id": 91000001, "name": image}]}
+    devices = {"current": "a", "sessions": [{"id": "b", "device": image, "last_used_at": "2026-12-01T00:00:00Z"}]}
+    monkeypatch.setattr(kira.api, "map", lambda _map_id: details)
+    monkeypatch.setattr(kira.api, "account", lambda: account)
+    monkeypatch.setattr(kira.api, "sessions", lambda: devices)
+    for dialog, count in ((MembersDialog(None, kira, map_id), 2), (AccountDialog(None, kira), 2)):
+        show_error(dialog.error, ApiError("invalid", image, 400))
+        shown = [label for label in dialog.findChildren(QLabel) if image in label.text()]
+        assert len(shown) == count + 1                              # the names, and the error line
+        assert all(label.textFormat() == Qt.TextFormat.PlainText for label in shown)
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_isk_formatting() -> None:
