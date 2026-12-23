@@ -8,6 +8,8 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ## Unreleased
 
+## 1.0.8 (2026-12-23)
+
 ### Changed
 
 - Invite codes are longer (`INV-` and 12 characters). Codes you already sent still work.
