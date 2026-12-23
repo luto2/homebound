@@ -12,6 +12,8 @@ from .maps import MANAGE_ROLES, MapError, Maps
 
 KINDS = ("alliance", "corp", "char")
 MAX_ENTRIES = 50
+# SQL after a character ID column: leaves out characters that may have been sold and haven't logged in since
+NOT_QUARANTINED = "NOT IN (SELECT char_id FROM transfer_checks WHERE quarantined=1)"
 
 
 def account_owners(db: Database, account_id: int) -> set[tuple[str, int]]:
@@ -21,7 +23,7 @@ def account_owners(db: Database, account_id: int) -> set[tuple[str, int]]:
     """
     rows = db.all("SELECT c.char_id, c.corp_id, co.alliance_id FROM characters c "
                   "LEFT JOIN corporations co ON co.corp_id = c.corp_id WHERE c.account_id=? "
-                  "AND c.char_id NOT IN (SELECT char_id FROM transfer_checks WHERE quarantined=1)", (account_id,))
+                  f"AND c.char_id {NOT_QUARANTINED}", (account_id,))
     return {(kind, row[column]) for row in rows
             for kind, column in (("char", "char_id"), ("corp", "corp_id"), ("alliance", "alliance_id"))
             if row[column]}

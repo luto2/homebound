@@ -273,6 +273,21 @@ def test_members_dialog_edits_the_access_list(cloud) -> None:
     assert bob.api.accept(code)["role"] == "editor"
 
 
+def test_account_dialog_marks_a_character_that_must_log_in(cloud, monkeypatch) -> None:
+    """Only the character the server flagged says so."""
+    from PySide6.QtWidgets import QLabel
+    from homebound.ui.cloud import AccountDialog
+    _, kira, *_ = cloud
+    account = kira.api.account() | {"characters": [{"char_id": 91000001, "name": "Kira", "needs_login": False},
+                                                   {"char_id": 91000003, "name": "Alt", "needs_login": True}]}
+    monkeypatch.setattr(kira.api, "account", lambda: account)
+    dialog = AccountDialog(None, kira)
+    texts = [label.text() for label in dialog.content.findChildren(QLabel)]
+    assert "Kira" in texts and "Alt · log in with it again" in texts
+    dialog.close()
+    dialog.deleteLater()
+
+
 def test_isk_formatting() -> None:
     """ISK reads like in EVE."""
     assert (isk(125e6), isk(1.5e9), isk(2e9), isk(12345)) == ("125M ISK", "1.50B ISK", "2B ISK", "12,345 ISK")

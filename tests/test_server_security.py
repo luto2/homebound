@@ -13,7 +13,7 @@ from conftest import HOME
 from homebound.sync.hlc import format_hlc
 from homebound.sync.protocol import MAX_MESSAGE_BYTES
 from homebound_server.__main__ import HideQuery, set_up_logging
-from server_helpers import Harness, Socket, system_op
+from server_helpers import Harness, Socket, setup_map, system_op
 
 A, B = "aaaaaaaa", "bbbbbbbb"
 KIRA, BOB, ALT = 91000001, 91000002, 91000003
@@ -23,22 +23,6 @@ KIRA, BOB, ALT = 91000001, 91000002, 91000003
 def harness() -> Harness:
     """A fresh server."""
     return Harness()
-
-
-def shared_map(harness: Harness, role: str = "editor") -> tuple[str, str, str]:
-    """Kira's map with Bob on it; returns (map, kira token, bob token)."""
-    kira, bob = harness.login(KIRA, "Kira"), harness.login(BOB, "Bob")
-    harness.credit(kira, 1e9)
-    map_id = harness.make_map(kira, [system_op(HOME.id, 1, A)])
-    code = harness.api("POST", f"/api/maps/{map_id}/invites", kira, json={"role": role}).json()["code"]
-    assert harness.api("POST", f"/api/invites/{code}/accept", bob).status_code == 200
-    return map_id, kira, bob
-
-
-def exchange(harness: Harness, code: str, token: str | None = None, state: str = "client-state") -> httpx.Response:
-    """Trade a login code, with the app's session if it has one."""
-    return harness.client.post("/api/login/exchange", json={"code": code, "state": state, "device": "test"},
-                               headers={"Authorization": f"Bearer {token}"} if token else {})
 
 
 def character_ids(harness: Harness, token: str) -> list[int]:
@@ -52,9 +36,9 @@ def test_a_link_url_sent_to_someone_else_links_nothing(harness) -> None:
     link = harness.api("POST", "/api/account/characters", attacker).json()["link_code"]
     code = harness.login_code(ALT, "Victim", link)
     assert character_ids(harness, attacker) == [KIRA]              # the callback alone changed nothing
-    assert exchange(harness, code).status_code == 401              # without a session (the victim's app)
+    assert harness.exchange(code).status_code == 401              # without a session (the victim's app)
     link = harness.api("POST", "/api/account/characters", attacker).json()["link_code"]
-    assert exchange(harness, harness.login_code(ALT, "Victim", link), other).status_code == 401      # another account's
+    assert harness.exchange(harness.login_code(ALT, "Victim", link), other).status_code == 401      # another account's
     victim = harness.login(ALT, "Victim")
     assert character_ids(harness, victim) == [ALT] and character_ids(harness, attacker) == [KIRA]
 
@@ -64,20 +48,20 @@ def test_linking_an_alt_works_from_the_app_that_started_it(harness) -> None:
     token = harness.login(KIRA, "Kira")
     link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
     code = harness.login_code(ALT, "Alt", link)
-    assert exchange(harness, code, token).status_code == 200
+    assert harness.exchange(code, token).status_code == 200
     assert character_ids(harness, token) == [KIRA, ALT]
-    assert exchange(harness, code, token).status_code == 401
+    assert harness.exchange(code, token).status_code == 401
 
 
 def test_a_login_code_needs_its_state(harness) -> None:
     """Leaving the state out doesn't skip the check."""
-    assert exchange(harness, harness.login_code(KIRA, "Kira"), state="").status_code == 401
+    assert harness.exchange(harness.login_code(KIRA, "Kira"), state="").status_code == 401
 
 
 @pytest.mark.parametrize("end", ["logout", "suspend"])
 def test_an_open_socket_ends_with_its_session(harness, end) -> None:
     """Signing out closes the socket at once; the admin CLI's suspend with the next job run."""
-    map_id, _, bob = shared_map(harness)
+    map_id, _, bob = setup_map(harness)
     socket = Socket(harness, bob, B)
     socket.join(map_id)
     if end == "logout":
@@ -93,7 +77,7 @@ def test_an_open_socket_ends_with_its_session(harness, end) -> None:
 
 def test_a_socket_whose_session_works_stays_open(harness) -> None:
     """Another device signing out doesn't touch this one."""
-    map_id, kira, bob = shared_map(harness)
+    map_id, kira, bob = setup_map(harness)
     socket = Socket(harness, bob, B)
     socket.join(map_id)
     harness.api("POST", "/api/logout", kira)
@@ -103,7 +87,7 @@ def test_a_socket_whose_session_works_stays_open(harness) -> None:
 
 def test_an_op_from_the_far_future_is_refused(harness) -> None:
     """Such a stamp would win every later merge, so nobody could change the system again."""
-    map_id, kira, bob = shared_map(harness)
+    map_id, kira, bob = setup_map(harness)
     socket = Socket(harness, bob, B)
     socket.join(map_id)
     now = int(time.time() * 1000)
@@ -118,7 +102,7 @@ def test_an_op_from_the_far_future_is_refused(harness) -> None:
 
 def test_presence_is_limited_but_stopping_always_works(harness) -> None:
     """Reports past the burst aren't sent on; the one that stops sharing is."""
-    map_id, kira, bob = shared_map(harness)
+    map_id, kira, bob = setup_map(harness)
     watcher, sender = Socket(harness, kira, A), Socket(harness, bob, B)
     watcher.join(map_id)
     sender.join(map_id)
@@ -137,9 +121,11 @@ def test_presence_is_limited_but_stopping_always_works(harness) -> None:
 def test_a_socket_without_a_hello_is_closed(harness, monkeypatch) -> None:
     """It has a few seconds to say who it is, and one address can't hold many of them."""
     monkeypatch.setattr(app_module, "HELLO_SECONDS", 0.2)
+    start = time.monotonic()
     with harness.client.websocket_connect("/ws") as socket:
         with pytest.raises(WebSocketDisconnect):
             socket.receive_json()
+    assert time.monotonic() - start < 10                            # the hello deadline, not the 90 s of silence
     monkeypatch.setattr(app_module, "WAITING_SOCKETS_PER_ADDRESS", 0)
     with pytest.raises(WebSocketDisconnect):
         with harness.client.websocket_connect("/ws"):
@@ -176,7 +162,7 @@ def test_a_sold_character_gives_the_seller_nothing(harness) -> None:
 
 def test_invite_codes_are_long_and_cannot_be_tried_out(harness) -> None:
     """60 bits, and ten wrong ones a minute."""
-    map_id, kira, bob = shared_map(harness)
+    map_id, kira, bob = setup_map(harness)
     code = harness.api("POST", f"/api/maps/{map_id}/invites", kira, json={"role": "editor"}).json()["code"]
     assert len(code) == len("INV-") + 12
     answers = [harness.api("POST", f"/api/invites/INV-{index:06d}/accept", bob).status_code for index in range(12)]
@@ -184,7 +170,7 @@ def test_invite_codes_are_long_and_cannot_be_tried_out(harness) -> None:
     assert harness.api("POST", f"/api/invites/{code}/accept", kira).status_code != 429     # per account
 
 
-def test_secrets_in_urls_stay_out_of_the_log(harness, caplog) -> None:
+def test_secrets_in_urls_stay_out_of_the_log(harness, caplog, monkeypatch) -> None:
     """The webhook's token and the query strings of the login routes."""
     class Refuses:
         def post(self, url, json):
@@ -197,13 +183,18 @@ def test_secrets_in_urls_stay_out_of_the_log(harness, caplog) -> None:
     record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
                                ("1.2.3.4:5", "GET", "/sso/callback?code=SECRET", "1.1", 200), None)
     assert HideQuery().filter(record) and record.getMessage() == '1.2.3.4:5 - "GET /sso/callback HTTP/1.1" 200'
-    level = logging.getLogger("httpx").level
+    client_log, access_log = logging.getLogger("httpx"), logging.getLogger("uvicorn.access")
+    caplog.set_level(logging.INFO)                                  # the root logger, as on the server
+    monkeypatch.setattr(access_log, "filters", [])
+    level = client_log.level
+    client_log.setLevel(logging.NOTSET)
     try:
+        assert client_log.isEnabledFor(logging.INFO)
         set_up_logging()
-        assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+        assert not client_log.isEnabledFor(logging.INFO)
+        assert [type(added) for added in access_log.filters] == [HideQuery]
     finally:
-        logging.getLogger("httpx").setLevel(level)
-        logging.getLogger("uvicorn.access").filters.clear()
+        client_log.setLevel(level)
 
 
 def test_a_made_up_callback_does_not_ask_eve(harness) -> None:
@@ -216,7 +207,7 @@ def test_a_made_up_callback_does_not_ask_eve(harness) -> None:
 
 def test_only_the_managers_see_the_payer(harness) -> None:
     """A viewer gets the map's state, not the balance and code of whoever pays."""
-    map_id, kira, bob = shared_map(harness, role="viewer")
+    map_id, kira, bob = setup_map(harness, role="viewer")
     status = harness.api("GET", f"/api/maps/{map_id}", bob).json()["status"]
     assert "balance" not in status and "payer_code" not in status and status["state"] == "active"
     assert harness.api("GET", f"/api/maps/{map_id}", kira).json()["status"]["balance"] > 0

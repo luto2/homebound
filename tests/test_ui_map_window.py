@@ -10,14 +10,16 @@ from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, Q
 from conftest import HOME, SCAN, UNIVERSE, pick_system
 from homebound.backup import list_backups
 from homebound.logs.parser import SystemChange
-from homebound.mapdb.store import Store
+from homebound.mapdb.store import Signature, Store
 from homebound.mapping import signature_parser
 from homebound.mapping.naming import rename_system
 from homebound.mapping.tracker import AutoNamed, NamingRequest, UnknownJump
 from homebound.theme.tokens import PIXELS
 from homebound.ui import map_window as map_window_module
-from homebound.ui.dialogs import ConnectionDialog, NamingDialog, RenameSystemsDialog
+from homebound.ui.dialogs import (AddSystemDialog, ConfirmDeleteMapDialog, ConnectionDialog, NamingDialog,
+                                  RenameSystemsDialog, SignatureDialog)
 from homebound.ui.map_window import Legend, MapArea, Scrim, app_mark
+from homebound.ui.settings_dialog import SettingsDialog
 from homebound.ui.state import MapOpenError
 from homebound.ui.toast import Glyph
 from homebound.universe.db import System
@@ -1271,3 +1273,35 @@ def test_connection_dialog_lost_button_marks_the_connection_lost(window, modal) 
     modal.handler = lambda dialog: (dialog.lost.emit(), 0)[1]
     assert window.edit_connection(edge_id(window, child)) is False
     assert not window.state.store.connection(HOME.id, child.id) and window.state.store.has_system(child.id)
+
+
+def test_names_from_other_members_are_escaped_in_rich_labels(window, modal, tmp_path) -> None:
+    """Every label that mixes our own bold text with a name shows the name's tags as text."""
+    name = "<img src=x>"
+    child = add_child(window)
+    state = window.state
+    rename_system(state.store, child.id, name)
+    connection = state.store.connection(HOME.id, child.id)
+
+    def check(widget) -> None:
+        """One label at least has the name escaped, and none that Qt reads as HTML has it raw."""
+        labels = [widget] if isinstance(widget, QLabel) else widget.findChildren(QLabel)
+        rich = [label.text() for label in labels if label.textFormat() != Qt.TextFormat.PlainText]
+        assert any("&lt;img" in text for text in rich) and not any("<img" in text for text in rich)
+
+    window.area.set_map_tag(name)
+    check(window.area.map_tag)
+    window._status("logs", "warn", name)
+    check(window.status_labels["logs"])
+    settings = SettingsDialog(window, state)
+    for ask in (lambda: window._rename(child.id), lambda: settings.delete_alias(child.id)):
+        modal.dialogs.clear()
+        assert ask() is False
+        check(modal.dialogs[0])
+    dialogs = [ConfirmDeleteMapDialog(window, "Chain", tmp_path / "x.sqlite", name), AddSystemDialog(window, state, child.id),
+               SignatureDialog(window, state, Signature(HOME.id, "ABC-123", "wormhole"), connection)]
+    for dialog in dialogs:
+        check(dialog)
+    for dialog in (*dialogs, settings):
+        dialog.close()
+        dialog.deleteLater()

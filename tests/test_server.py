@@ -10,7 +10,7 @@ from homebound.universe import build_static
 from homebound_server.billing import map_price, monthly_total
 from homebound_server.config import Config
 from homebound_server.db import iso, parse_iso, utc_now
-from server_helpers import Harness, Socket, system_op
+from server_helpers import Harness, Socket, setup_map, system_op
 
 A, B = "aaaaaaaa", "bbbbbbbb"
 C5 = pick_system("C5", exclude=(HOME.id,)).id
@@ -22,19 +22,6 @@ C2 = pick_system("C2").id
 def harness() -> Harness:
     """A fresh server."""
     return Harness()
-
-
-def setup_map(harness: Harness, isk: float = 1e9):
-    """Kira owns a map with home on it; Bob is invited as an editor. Returns (map, kira token, bob token)."""
-    kira = harness.login(91000001, "Kira")
-    bob = harness.login(91000002, "Bob")
-    harness.credit(kira, isk)
-    map_id = harness.make_map(kira, [system_op(HOME.id, 1, A, notes="home"),
-                                     {"e": "setting", "k": "home_system", "f": {"value": HOME.name},
-                                      "hlc": format_hlc(1, 0), "c": A, "full": True}])
-    code = harness.api("POST", f"/api/maps/{map_id}/invites", kira, json={"role": "editor"}).json()["code"]
-    assert harness.api("POST", f"/api/invites/{code}/accept", bob).json()["role"] == "editor"
-    return map_id, kira, bob
 
 
 # ---------------------------------------------------------------- login and sessions
