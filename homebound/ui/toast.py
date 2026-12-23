@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSystemT
 from ..theme.tokens import PIXELS, color, font
 from ..validation import require_choice, require_integer, require_type
 from .notify import notify
+from .widgets import plain_label
 
 KINDS = {"ask": ("?", "warning"), "ok": ("✓", "success"), "err": ("✕", "danger"), "info": ("i", "accent"),
          "warn": ("▲", "warning"), "undo": ("↶", "ink-muted")}
@@ -79,13 +80,13 @@ class Toast(QFrame):
         header = QHBoxLayout()
         header.setSpacing(int(PIXELS["sp-8"]))
         header.addWidget(Glyph(kind), 0, Qt.AlignmentFlag.AlignTop)
-        self.title = QLabel(text)
+        self.title = plain_label(text)
         self.title.setWordWrap(True)
         if detail:
             texts = QVBoxLayout()
             texts.setSpacing(2)
             self.title.setStyleSheet("font-weight: 600; background: transparent;")
-            detail_label = QLabel(detail)
+            detail_label = plain_label(detail)
             detail_label.setWordWrap(True)
             detail_label.setStyleSheet(f"color: {color('ink-muted').name()}; font-size: 12px; background: transparent;")
             texts.addWidget(self.title)

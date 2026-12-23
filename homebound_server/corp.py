@@ -45,7 +45,8 @@ class Corps:
 
     def account_in_corp(self, account_id: int, corp_id: int) -> bool:
         """Return whether one of the account's characters is in the corp."""
-        return bool(self.db.one("SELECT 1 FROM characters WHERE account_id=? AND corp_id=?", (account_id, corp_id)))
+        return bool(self.db.one("SELECT 1 FROM characters WHERE account_id=? AND corp_id=? AND char_id NOT IN "
+                                "(SELECT char_id FROM transfer_checks WHERE quarantined=1)", (account_id, corp_id)))
 
     def require_ceo(self, account_id: int, char_id: int) -> int:
         """Return the corp of a character that is its CEO and linked to the account.
@@ -53,7 +54,8 @@ class Corps:
         Raises:
             MapError: ``forbidden`` otherwise.
         """
-        row = self.db.one("SELECT corp_id FROM characters WHERE char_id=? AND account_id=?", (char_id, account_id))
+        row = self.db.one("SELECT corp_id FROM characters WHERE char_id=? AND account_id=? AND char_id NOT IN "
+                          "(SELECT char_id FROM transfer_checks WHERE quarantined=1)", (char_id, account_id))
         if not row or not row["corp_id"] or is_npc_corp(row["corp_id"]):
             raise MapError("forbidden", "Pick a character in a player corporation.")
         if self.ceo(row["corp_id"]) != char_id:
@@ -126,7 +128,8 @@ class Corps:
     def apply_ceo(self, corp_id: int) -> None:
         """Make the CEO's account the owner of the corp's maps; the previous owner stays as a manager."""
         ceo = self.ceo(corp_id)
-        ceo_account = self.db.value("SELECT account_id FROM characters WHERE char_id=?", (ceo,)) if ceo else None
+        ceo_account = self.db.value("SELECT account_id FROM characters WHERE char_id=? AND char_id NOT IN "
+                                    "(SELECT char_id FROM transfer_checks WHERE quarantined=1)", (ceo,)) if ceo else None
         for map_id in self.corp_map_ids().get(corp_id, []):
             owner = self.db.value("SELECT account_id FROM members WHERE map_id=? AND role='owner'", (map_id,))
             if owner == ceo_account:

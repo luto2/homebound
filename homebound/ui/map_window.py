@@ -1,5 +1,6 @@
 """Main window (spec: MapWindow) and the tray menu (spec: TrayMenu)."""
 from collections.abc import Callable
+from html import escape
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
@@ -33,6 +34,7 @@ from .settings_dialog import SettingsDialog
 from .state import MapOpenError
 from .system_panel import SystemPanel
 from .toast import ToastHost
+from .widgets import Html
 
 MODES = [("off", "Off"), ("follow", "Follow"), ("pinned_eve", "Pinned"), ("pinned_always", "Always")]
 TRAY_LABELS = {"off": "Off", "follow": "Follow active client", "pinned_eve": "Pinned character · over all clients",
@@ -145,7 +147,7 @@ class MapArea(QWidget):
         require_text(name, "name", allow_empty=True, optional=True)
         if name:
             self.map_tag.setText(f"<span style='color:{color('ink-faint').name()}; font-size:11px; font-weight:600;"
-                                 f" letter-spacing:0.6px'>MAP</span>&nbsp; <b>{name}</b>")
+                                 f" letter-spacing:0.6px'>MAP</span>&nbsp; <b>{escape(name)}</b>")
             self.map_tag.adjustSize()
         self.map_tag.setVisible(bool(name))
         self._place_tag()
@@ -456,7 +458,7 @@ class MapWindow(QMainWindow):
         if not label:
             return False
         glyph, token = STATUS_LEVELS.get(level, ("", "ink-muted"))
-        label.setText(f"<span style='color:{color(token).name()}'>{glyph}</span> {text}")
+        label.setText(f"<span style='color:{color(token).name()}'>{glyph}</span> {escape(text)}")
         if source == "backup":
             label.show()
             self.backup_separator.show()
@@ -1152,7 +1154,7 @@ class MapWindow(QMainWindow):
         automatic = state.namer.scheme_label(system_id)
         dialog = PromptDialog(
             self, "Rename system",
-            f"<b>{state.namer.label(system_id)}</b> · {universe_system.name} · {universe_system.system_class}",
+            Html(f"<b>{escape(state.namer.label(system_id))}</b> · {universe_system.name} · {universe_system.system_class}"),
             "Custom name", mapped.custom_name or "", validate=lambda text: (True, ""),
             primary=lambda text: "Rename" if text else "Use scheme name", placeholder=automatic,
             end_text="scheme name",

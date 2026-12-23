@@ -1,6 +1,7 @@
 """Accounts, characters, sessions and the SSO login round trip (plan §6)."""
 import hashlib
 import secrets
+from collections.abc import Callable
 from datetime import timedelta
 
 from .db import Database, iso, stored_time, utc_now
@@ -39,6 +40,7 @@ class Auth:
         """Use the server database; ``events`` gets admin notifications (trial refusals …)."""
         self.db = database
         self.events = events
+        self.on_revoked: Callable[[], object] = lambda: None     # sessions ended: their sockets have to close
 
     # ------------------------------------------------------------ SSO round trip
     def start_login(self, port: int | None, client_state: str, link_code: str | None = None) -> str:
@@ -71,8 +73,23 @@ class Auth:
                         "VALUES (?,?,?,?,?)", (state, port, client_state, link_account, iso(utc_now())))
         return state
 
+    def require_pending(self, state: str) -> dict:
+        """Return the login that is waiting for this SSO state.
+
+        Raises:
+            AuthError: ``invalid`` if the state is unknown or old.
+        """
+        pending = self.db.one("SELECT * FROM pending_logins WHERE state=?", (state,))
+        if not pending or stored_time(pending["created_at"]) < utc_now() - timedelta(minutes=PENDING_LOGIN_MINUTES):
+            raise AuthError("invalid", "This login has expired. Please start again from the app.")
+        return dict(pending)
+
     def finish_login(self, state: str, character: SsoCharacter, corp_id: int | None) -> tuple[int | None, str, str]:
         """Handle the SSO callback: find or create the account and hand out a one-time code.
+
+        An alt isn't linked here: whoever follows a link URL would otherwise put their character on the
+        account of the one who sent it. :meth:`exchange_code` links it once the app that started the
+        linking claims the code with its own session.
 
         Args:
             state: The state EVE sent back.
@@ -86,16 +103,30 @@ class Auth:
             AuthError: ``invalid`` if the state is unknown or old, ``forbidden`` if the
                 character belongs to another account (linking), or the account is suspended.
         """
-        pending = self.db.one("SELECT * FROM pending_logins WHERE state=?", (state,))
-        if not pending or stored_time(pending["created_at"]) < utc_now() - timedelta(minutes=PENDING_LOGIN_MINUTES):
-            raise AuthError("invalid", "This login has expired. Please start again from the app.")
+        pending = self.require_pending(state)
         self.db.execute("DELETE FROM pending_logins WHERE state=?", (state,))
-        account_id = self.attach_character(character, corp_id, pending["link_account"])
-        code = new_secret(24)
-        self.db.execute("INSERT INTO login_codes (code_hash, account_id, state, expires_at) VALUES (?,?,?,?)",
-                        (token_hash(code), account_id, pending["client_state"],
-                         iso(utc_now() + timedelta(seconds=LOGIN_CODE_SECONDS))))
+        code, expires = new_secret(24), iso(utc_now() + timedelta(seconds=LOGIN_CODE_SECONDS))
+        if pending["link_account"]:
+            self._require_linkable(character, pending["link_account"])
+            self.db.execute("INSERT INTO pending_links (code_hash, account_id, char_id, name, owner_hash, corp_id, state, "
+                            "expires_at) VALUES (?,?,?,?,?,?,?,?)",
+                            (token_hash(code), pending["link_account"], character.char_id, character.name,
+                             character.owner_hash, corp_id, pending["client_state"], expires))
+        else:
+            account_id = self.attach_character(character, corp_id, None)
+            self.db.execute("INSERT INTO login_codes (code_hash, account_id, state, expires_at) VALUES (?,?,?,?)",
+                            (token_hash(code), account_id, pending["client_state"], expires))
         return pending["port"], pending["client_state"], code
+
+    def _require_linkable(self, character: SsoCharacter, account_id: int) -> None:
+        """Refuse to link a character that another account holds (and that wasn't sold since).
+
+        Raises:
+            AuthError: ``forbidden``.
+        """
+        row = self.db.one("SELECT account_id, owner_hash FROM characters WHERE char_id=?", (character.char_id,))
+        if row and row["account_id"] != account_id and row["owner_hash"] in (None, "", character.owner_hash):
+            raise AuthError("forbidden", f"{character.name} is already linked to another account.")
 
     def attach_character(self, character: SsoCharacter, corp_id: int | None, link_account: int | None) -> int:
         """Find the account of a character that just proved itself, creating or linking as needed.
@@ -117,8 +148,8 @@ class Auth:
                 self.remove_character(character.char_id, reason="transferred")
                 row = None
             if row:
-                if link_account and row["account_id"] != link_account:
-                    raise AuthError("forbidden", f"{character.name} is already linked to another account.")
+                if link_account:
+                    self._require_linkable(character, link_account)
                 account_id = row["account_id"]
                 # verified now; the flag only stays while the character is still in an NPC corp
                 still_flagged = int(bool(row["transfer_flag"]) and is_npc_corp(corp_id))
@@ -127,6 +158,11 @@ class Auth:
                                 (character.name, character.owner_hash, corp_id, now, still_flagged,
                                  character.char_id))
                 self.db.execute("UPDATE sessions SET relogin_due=0 WHERE account_id=?", (account_id,))
+                self.db.execute("DELETE FROM transfer_checks WHERE char_id=?", (character.char_id,))
+                # the account's other characters that may be sold prove nothing by this login: they stay
+                # linked, but give no access until they log in themselves
+                self.db.execute("UPDATE transfer_checks SET quarantined=1 WHERE char_id IN "
+                                "(SELECT char_id FROM characters WHERE account_id=?)", (account_id,))
             else:
                 account_id = link_account
                 if account_id is None:
@@ -143,17 +179,49 @@ class Auth:
                 raise AuthError("forbidden", "This account is suspended.")
         return account_id
 
-    def exchange_code(self, code: str, state: str, device: str) -> str:
+    def _claim_link(self, code: str, state: str, account_id: int | None) -> int | None:
+        """Link the alt behind a code to the account that started the linking.
+
+        Args:
+            code: The one-time code.
+            state: The app's own state.
+            account_id: The account of the app's session, None when it sent none.
+
+        Returns:
+            The account, or None if the code isn't one of a link.
+
+        Raises:
+            AuthError: ``unauthorized`` for an expired or mismatched code, or another account's.
+        """
+        row = self.db.one("SELECT * FROM pending_links WHERE code_hash=?", (token_hash(code),))
+        self.db.execute("DELETE FROM pending_links WHERE code_hash=? OR expires_at < ?", (token_hash(code), iso(utc_now())))
+        if not row:
+            return None
+        if stored_time(row["expires_at"]) < utc_now() or row["state"] != state or row["account_id"] != account_id:
+            raise AuthError("unauthorized", "The login code is invalid or has expired.")
+        return self.attach_character(SsoCharacter(row["char_id"], row["name"], row["owner_hash"]), row["corp_id"],
+                                     row["account_id"])
+
+    def exchange_code(self, code: str, state: str, device: str, account_id: int | None = None) -> str:
         """Trade a one-time login code for a session token (the code works once, for 60 s).
+
+        Args:
+            code: The code from the browser.
+            state: The app's own state, as it gave it to :meth:`start_login`.
+            device: The device's name, for the session list.
+            account_id: The account of the session the app has already; needed to link an alt.
 
         Raises:
             AuthError: ``unauthorized`` for an unknown, used, expired or mismatched code.
         """
+        linked = self._claim_link(code or "", state, account_id)
+        if linked is not None:
+            return self.create_session(linked, device)
         with self.db.transaction():
             row = self.db.one("SELECT * FROM login_codes WHERE code_hash=?", (token_hash(code or ""),))
             self.db.execute("DELETE FROM login_codes WHERE code_hash=? OR expires_at < ?",
                             (token_hash(code or ""), iso(utc_now())))
-            if not row or stored_time(row["expires_at"]) < utc_now() or (state and row["state"] != state):
+            if not row or stored_time(row["expires_at"]) < utc_now() or row["state"] != state:
                 raise AuthError("unauthorized", "The login code is invalid or has expired.")
             return self.create_session(row["account_id"], device)
 
@@ -184,7 +252,22 @@ class Auth:
             AuthError: ``unauthorized`` for an unknown, revoked or expired session, ``relogin_due`` when a
                 fresh SSO login is needed (transfer check) and the deferral has run out or wasn't used.
         """
-        row = self.db.one("SELECT * FROM sessions WHERE token_hash=?", (token_hash(token or ""),))
+        row = self._valid_session(token_hash(token or ""))
+        if touch:
+            self.db.execute("UPDATE sessions SET last_used_at=? WHERE token_hash=?", (iso(utc_now()), row["token_hash"]))
+        return row
+
+    def session_problem(self, stored_hash: str) -> str | None:
+        """Return why a session (by its token's hash) no longer works, as an error code, or None if it does."""
+        try:
+            self._valid_session(stored_hash)
+        except AuthError as problem:
+            return problem.code
+        return None
+
+    def _valid_session(self, stored_hash: str) -> dict:
+        """Return the row of a session that works now; raises as :meth:`session` does."""
+        row = self.db.one("SELECT * FROM sessions WHERE token_hash=?", (stored_hash,))
         if not row or row["revoked_at"]:
             raise AuthError("unauthorized")
         account = self.db.one("SELECT suspended_at, deleted_at FROM accounts WHERE id=?", (row["account_id"],))
@@ -196,8 +279,6 @@ class Auth:
             raise AuthError("relogin_due" if not row["deferred_at"] else "unauthorized")
         if row["relogin_due"] and not (deferred_until and deferred_until > now):
             raise AuthError("relogin_due")
-        if touch:
-            self.db.execute("UPDATE sessions SET last_used_at=? WHERE token_hash=?", (iso(now), row["token_hash"]))
         return dict(row)
 
     def defer(self, token: str) -> str:
@@ -232,20 +313,26 @@ class Auth:
             How many sessions were revoked.
         """
         now = iso(utc_now())
+        which: str
+        values: tuple[object, ...]
         if token is not None:
-            return self.db.execute("UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
-                                   (now, token_hash(token))).rowcount
-        if session_id is not None:
-            return self.db.execute("UPDATE sessions SET revoked_at=? WHERE account_id=? AND substr(token_hash,1,16)=? "
-                                   "AND revoked_at IS NULL", (now, account_id, session_id)).rowcount
-        return self.db.execute("UPDATE sessions SET revoked_at=? WHERE account_id=? AND revoked_at IS NULL",
-                               (now, account_id)).rowcount
+            which, values = "token_hash=?", (token_hash(token),)
+        elif session_id is not None:
+            which, values = "account_id=? AND substr(token_hash,1,16)=?", (account_id, session_id)
+        else:
+            which, values = "account_id=?", (account_id,)
+        revoked = self.db.execute(f"UPDATE sessions SET revoked_at=? WHERE {which} AND revoked_at IS NULL",
+                                  (now, *values)).rowcount
+        self.on_revoked()
+        return revoked
 
     # ------------------------------------------------------------ characters
     def characters(self, account_id: int) -> list[dict]:
         """Return the account's linked characters."""
-        return [{"char_id": row["char_id"], "name": row["name"], "corp_id": row["corp_id"]}
-                for row in self.db.all("SELECT * FROM characters WHERE account_id=? ORDER BY linked_at", (account_id,))]
+        return [{"char_id": row["char_id"], "name": row["name"], "corp_id": row["corp_id"],
+                 "needs_login": bool(row["quarantined"])}
+                for row in self.db.all("SELECT c.*, t.quarantined FROM characters c LEFT JOIN transfer_checks t "
+                                       "ON t.char_id = c.char_id WHERE c.account_id=? ORDER BY c.linked_at", (account_id,))]
 
     def remove_character(self, char_id: int, reason: str = "unlinked") -> int | None:
         """Take a character off its account and revoke the account's sessions.
@@ -260,6 +347,7 @@ class Auth:
             return None
         with self.db.transaction():
             self.db.execute("DELETE FROM characters WHERE char_id=?", (char_id,))
+            self.db.execute("DELETE FROM transfer_checks WHERE char_id=?", (char_id,))
             self.revoke(row["account_id"])
             if reason == "transferred" and self.events is not None:
                 self.events.account_lost_character(row["account_id"], char_id)
@@ -296,6 +384,7 @@ class Auth:
                 self.db.execute("UPDATE characters SET transfer_flag=1 WHERE char_id=?", (char_id,))
                 self.db.execute("UPDATE sessions SET relogin_due=1 WHERE account_id=? AND revoked_at IS NULL",
                                 (row["account_id"],))
+                self.db.execute("INSERT OR IGNORE INTO transfer_checks (char_id) VALUES (?)", (char_id,))
                 flagged.append(char_id)
             self.db.execute("UPDATE characters SET corp_id=?, corp_checked_at=? WHERE char_id=?", (corp_id, now, char_id))
         return flagged

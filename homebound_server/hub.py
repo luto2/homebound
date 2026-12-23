@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from homebound.sync.hlc import HybridClock
+from homebound.sync.hlc import MAX_AHEAD_MS, HybridClock, hlc_milliseconds
 from homebound.sync.merge import (BatchRejected, EntityState, MapState, check_batch, settle_hole_numbers,
                                   stamp_server_times)
 from homebound.sync.protocol import (MAX_BATCH_OPS, MAX_ENTITIES_PER_MAP, PRESENCE_STATES, PROTOCOL, InvalidOp, Op,
@@ -26,8 +26,32 @@ TAIL_DAYS = 7
 TAIL_MAX_OPS = 10_000
 SERVER_CLIENT_ID = "00000000"          # the client ID of server-made ops (auto-prune); sorts below every client
 BURST, SUSTAINED = 20.0, 5.0           # batches per socket
+REQUEST_BURST = 60.0                   # joins and presence reports per socket, refilled at SUSTAINED per second
 PRESENCE_AFK_SECONDS = 3600
 PRESENCE_GONE_SECONDS = 600
+
+
+@dataclass
+class TokenBucket:
+    """Allows ``burst`` actions at once and ``SUSTAINED`` per second after that."""
+
+    burst: float
+    tokens: float = field(init=False)
+    refilled: float = field(default_factory=time.monotonic)
+
+    def __post_init__(self) -> None:
+        """Start full."""
+        self.tokens = self.burst
+
+    def allow(self) -> bool:
+        """Use up one action if there is one left."""
+        now = time.monotonic()
+        self.tokens = min(self.burst, self.tokens + (now - self.refilled) * SUSTAINED)
+        self.refilled = now
+        if self.tokens < 1:
+            return False
+        self.tokens -= 1
+        return True
 
 
 @dataclass
@@ -36,27 +60,19 @@ class Connection:
 
     account_id: int
     client_id: str
-    deliver: Callable[[dict], object]                   # writes a message to the socket as it is
+    deliver: Callable[[dict | None], object]            # writes a message to the socket as it is; None closes it
     web: bool = False                                   # the read-only web view (receive only)
     protocol: int = PROTOCOL                            # what the client said in hello (protocol.peer_protocol)
+    session_hash: str = ""                              # its session, checked again while the socket is open
+    closed: bool = False                                # the server ended it: nothing more is taken from it
     maps: set[str] = field(default_factory=set)
-    tokens: float = BURST
-    refilled: float = field(default_factory=time.monotonic)
+    batches: TokenBucket = field(default_factory=lambda: TokenBucket(BURST))
+    requests: TokenBucket = field(default_factory=lambda: TokenBucket(REQUEST_BURST))
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def send(self, message: dict) -> None:
         """Send a message, without what the client's protocol doesn't know (the version gate)."""
         self.deliver(message_for_peer(message, self.protocol))
-
-    def allow_batch(self) -> bool:
-        """Token bucket: 20 batches burst, 5 per second sustained."""
-        now = time.monotonic()
-        self.tokens = min(BURST, self.tokens + (now - self.refilled) * SUSTAINED)
-        self.refilled = now
-        if self.tokens < 1:
-            return False
-        self.tokens -= 1
-        return True
 
 
 @dataclass
@@ -98,6 +114,40 @@ class Hub:
         self.subscribers: dict[str, dict[str, Connection]] = {}
         self.presence: dict[str, dict[int, Presence]] = {}
         self.clock = HybridClock()
+        self.connections: dict[str, Connection] = {}     # every socket after hello, by its ID
+
+    # ------------------------------------------------------------ sockets
+    def connected(self, connection: Connection) -> None:
+        """Remember a socket, so it can be closed when its session ends."""
+        self.connections[connection.id] = connection
+
+    def close_ended(self, problem_of: Callable[[str], str | None]) -> int:
+        """Close every socket whose session ended (``problem_of(session hash)`` names an error code).
+
+        Returns:
+            How many were closed.
+        """
+        closed = 0
+        for connection in list(self.connections.values()):
+            code = problem_of(connection.session_hash)
+            if code is None:
+                continue
+            connection.closed = True
+            self.disconnect(connection)
+            connection.send({"t": "bye", "reason": "session_revoked"} if code == "unauthorized"
+                            else {"t": "error", "code": code})
+            connection.deliver(None)
+            closed += 1
+        return closed
+
+    @staticmethod
+    def clock_ahead(ops: list[Op]) -> bool:
+        """Return whether an op is stamped more than a day ahead.
+
+        The newest stamp wins every merge, so one from the far future could never be changed again.
+        """
+        limit = time.time() * 1000 + MAX_AHEAD_MS
+        return any(hlc_milliseconds(op.hlc) > limit for op in ops)
 
     # ------------------------------------------------------------ state
     def state(self, map_id: str) -> MapState:
@@ -129,6 +179,9 @@ class Hub:
         if self.maps.role(map_id, connection.account_id) is None:
             connection.send({"t": "error", "re": request_id, "map": map_id, "code": "not_member"})
             return
+        if not connection.requests.allow():
+            connection.send({"t": "error", "re": request_id, "map": map_id, "code": "rate_limited", "retry_after": 1})
+            return
         connection.maps.add(map_id)
         self.subscribers.setdefault(map_id, {})[connection.id] = connection
         seq = self.seq(map_id)
@@ -155,6 +208,7 @@ class Hub:
 
     def disconnect(self, connection: Connection) -> None:
         """Forget a closed socket; its presence stays for 10 minutes (plan §3)."""
+        self.connections.pop(connection.id, None)
         for map_id in list(connection.maps):
             self.leave(connection, map_id)
         now = time.monotonic()
@@ -224,7 +278,7 @@ class Hub:
         if status.get("state") in ("read_only", "deleted"):
             reject("read_only", status.get("read_only_reason") or "This map is read-only.")
             return
-        if not connection.allow_batch():
+        if not connection.batches.allow():
             reject("rate_limited", retry_after=1)
             return
         raw_ops = message.get("ops")
@@ -235,6 +289,9 @@ class Hub:
             ops = batch_from_json(raw_ops, connection.client_id)
         except InvalidOp as error:
             reject("invalid", str(error))
+            return
+        if self.clock_ahead(ops):
+            reject("clock_ahead", "The computer's clock is more than a day ahead.")
             return
         if role != "owner" and any(op.entity == "setting" and op.key == "home_system" for op in ops):
             reject("forbidden", "Only the owner can change the home system.")
@@ -367,14 +424,16 @@ class Hub:
         state = message.get("state") if message.get("state") in PRESENCE_STATES else None
         if previous and previous.connection_id == connection.id and time.monotonic() - previous.at < 1 \
                 and previous.system_id == system_id and previous.state == state:
-            return   # 1 update per second per character
-        if system_id is None:
+            return   # the same again within a second
+        if system_id is None:                       # never limited: a character that stops sharing must disappear
             if entries.pop(char_id, None) is not None:
                 self._broadcast_presence(map_id, {"char_id": char_id, "name": names[char_id], "system_id": None,
                                                   "at": iso(utc_now()), "afk": False, "state": None})
             return
         if not isinstance(system_id, int) or isinstance(system_id, bool) or (
                 self.system_exists and not self.system_exists(system_id)):
+            return
+        if not connection.requests.allow():
             return
         entry = Presence(char_id, names[char_id], system_id, time.monotonic(), iso(utc_now()), connection.id,
                          state=state)

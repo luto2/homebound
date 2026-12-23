@@ -156,6 +156,21 @@ def test_edits_go_both_ways_and_layout_stays_local(pair) -> None:
     assert bob.replica.outbox() == [] and kira.replica.outbox() == []
 
 
+def test_a_clock_days_ahead_is_told_and_recovers(pair) -> None:
+    """The server refuses the edit; it is taken back with a notice, and works once the clock is right."""
+    harness, kira, bob = pair
+    right = bob.engine.clock.now_ms
+    bob.engine.clock.now_ms = lambda: right() + 3 * 24 * 3600_000
+    bob.store.update_system(C5, custom_name="Future")
+    pump_all(kira, bob)
+    assert "clock" in bob.notices[-1][1] and bob.replica.outbox() == []
+    assert map_rows(bob.store) == map_rows(kira.store) and kira.store.system(C5).custom_name is None
+    bob.engine.clock.now_ms = right
+    bob.store.update_system(C5, custom_name="Now")
+    pump_all(kira, bob)
+    assert kira.store.system(C5).custom_name == "Now"
+
+
 def test_a_delete_with_its_cascades_reaches_the_other_side(pair) -> None:
     """Removing a system removes its connections and sigs everywhere."""
     harness, kira, bob = pair

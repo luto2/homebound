@@ -28,7 +28,7 @@ from .maps import MapError, Maps
 from .prune import prune_ops
 
 log = logging.getLogger("homebound.server")
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 RECEIVER_LINK_MINUTES = 30
 RETENTION_DAYS = 365           # payment records etc. after an account is deleted (privacy policy §7)
 
@@ -59,6 +59,7 @@ class Service:
         self.hub = Hub(self.db, self.maps, system_exists=lambda system_id: self.universe.by_id(system_id) is not None,
                        status_of=self.billing.status, character_names=self.character_names)
         self.hub.home_resolver = self._home_id
+        self.auth.on_revoked = self.close_ended_sessions
         self.mailer = Mailer(self.db, self.events)
         self.http_get = httpx.get
         self.billing.on_payment = self._payment_received
@@ -78,6 +79,14 @@ class Service:
         else:
             self.hub.members_changed(map_id, removed)
 
+    def close_ended_sessions(self) -> int:
+        """Close the sockets whose session no longer works; returns how many.
+
+        Runs on every sign-out, and as a job for what this process isn't told about: the admin CLI's
+        ``suspend``, an expired session, a re-login that became due.
+        """
+        return self.hub.close_ended(self.auth.session_problem)
+
     def character_names(self, account_id: int) -> dict[int, str]:
         """Return the account's linked characters by ID."""
         return {character["char_id"]: character["name"] for character in self.auth.characters(account_id)}
@@ -89,6 +98,7 @@ class Service:
     # ------------------------------------------------------------ login
     def finish_sso(self, state: str, code: str) -> tuple[int | None, str, str]:
         """Handle the SSO callback; returns ``(port, client_state, one-time code)``."""
+        self.auth.require_pending(state)         # before EVE is asked: a made-up callback costs nothing
         character = self.eve.login(code)
         try:
             corp_id, alliance_id = self.eve.affiliations([character.char_id]).get(character.char_id, (None, None))
@@ -101,6 +111,14 @@ class Service:
         if corp_id:
             self._refresh_corp(corp_id)
         return result
+
+    def exchange_code(self, code: str, state: str, device: str, account_id: int | None) -> str:
+        """Trade a one-time code for a session token; a linked alt that is a CEO takes over its corp's maps."""
+        token = self.auth.exchange_code(code, state, device, account_id)
+        if account_id is not None:
+            for corp_id in {character["corp_id"] for character in self.auth.characters(account_id)} - {None}:
+                self.corps.apply_ceo(corp_id)
+        return token
 
     # ------------------------------------------------------------ account
     def account(self, account_id: int) -> dict:
@@ -124,6 +142,8 @@ class Service:
         self.maps.leave_all(account_id)
         with self.db.transaction():
             self.auth.revoke(account_id)
+            self.db.execute("DELETE FROM transfer_checks WHERE char_id IN (SELECT char_id FROM characters WHERE account_id=?)",
+                            (account_id,))
             self.db.execute("DELETE FROM characters WHERE account_id=?", (account_id,))
             self.db.execute("UPDATE accounts SET deleted_at=? WHERE id=?", (iso(utc_now()), account_id))
             payer = self.db.value("SELECT id FROM payers WHERE kind='account' AND subject_id=?", (account_id,))
@@ -159,7 +179,7 @@ class Service:
                     if not self.db.one("SELECT 1 FROM maps WHERE payer_id=?", (payer,)):
                         self.db.execute("DELETE FROM billing WHERE payer_id=?", (payer,))
                         self.db.execute("DELETE FROM payers WHERE id=?", (payer,))
-                for table in ("sessions", "login_codes", "link_codes", "members", "characters"):
+                for table in ("sessions", "login_codes", "link_codes", "pending_links", "members", "characters"):
                     self.db.execute(f"DELETE FROM {table} WHERE account_id=?", (account_id,))
                 counts["accounts"] += self.db.execute("DELETE FROM accounts WHERE id=?", (account_id,)).rowcount
             for row in self.db.all("SELECT journal_id FROM unmatched WHERE seen_at < ?", (cutoff,)):
@@ -219,6 +239,8 @@ class Service:
             parsed = batch_from_json(ops, client_id) if ops else []
         except InvalidOp as error:
             raise MapError("invalid", str(error)) from error
+        if self.hub.clock_ahead(parsed):
+            raise MapError("clock_ahead", "Your computer's clock is more than a day ahead. Set it right and try again.")
         how = self.billing.check_new_map(account_id, payer_id)
         home = next((op.fields.get("value") for op in parsed if op.entity == "setting" and op.key == "home_system"), None)
         try:

@@ -6,9 +6,29 @@ import json
 import logging
 import sys
 
+from homebound.sync.protocol import MAX_MESSAGE_BYTES
+
 from .config import Config
 from .db import iso, utc_now
 from .service import Service
+
+
+class HideQuery(logging.Filter):
+    """Cuts the query string off uvicorn's access lines: it can hold login codes, states and one-time keys."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Change the record; it is always logged. The path is the third of uvicorn's five arguments."""
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client, method, path, *rest = record.args
+            record.args = (client, method, str(path).split("?", 1)[0], *rest)
+        return True
+
+
+def set_up_logging() -> None:
+    """Log to stderr, without the secrets that sit in URLs."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)      # at INFO it logs each URL, the Discord webhook's too
+    logging.getLogger("uvicorn.access").addFilter(HideQuery())
 
 
 def serve(options: argparse.Namespace) -> int:
@@ -34,7 +54,8 @@ def serve(options: argparse.Namespace) -> int:
     app.router.lifespan_context = lifespan
     if config.dev:
         logging.getLogger("homebound.server").info("dev mode: fake SSO at %s/dev/sso", config.base_url)
-    uvicorn.run(app, host=options.host, port=options.port, proxy_headers=True, forwarded_allow_ips="127.0.0.1")
+    uvicorn.run(app, host=options.host, port=options.port, proxy_headers=True, forwarded_allow_ips="127.0.0.1",
+                ws_max_size=2 * MAX_MESSAGE_BYTES)       # the app answers too_large up to here, uvicorn hangs up above
     return 0
 
 
@@ -142,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     tool.add_argument("command")
     tool.add_argument("args", nargs="*")
     options = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    set_up_logging()
     if options.mode == "admin":
         return admin(options)
     if options.mode is None:

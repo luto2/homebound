@@ -15,7 +15,7 @@ from ..theme.tokens import PIXELS
 from ..validation import require_integer, require_type
 from . import menus
 from .state import AppState
-from .widgets import caption
+from .widgets import caption, plain_tooltip
 
 
 def jumps_label(jumps: int) -> str:
@@ -117,7 +117,7 @@ class WatchList(QWidget):
                        if is_reached_on_map(state.universe, system_id)
                        else f"Reached when a mapped hole is {jumps_label(state.settings.watch_jumps)} away by gates")
             whose = "Only you watch this" if private else "Watched by this map (shared on a cloud map)"
-            list_item.setToolTip(f"{reached}.\n{whose}. Not mapped from until it joins the chain.")
+            list_item.setToolTip(plain_tooltip(f"{reached}.\n{whose}. Not mapped from until it joins the chain."))
             self.list.addItem(list_item)
         if not self.list.count():
             empty = QListWidgetItem("Nothing watched")

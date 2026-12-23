@@ -15,9 +15,13 @@ MAX_ENTRIES = 50
 
 
 def account_owners(db: Database, account_id: int) -> set[tuple[str, int]]:
-    """Return the characters, corps and alliances of an account's linked characters, as ``(kind, id)``."""
+    """Return the characters, corps and alliances of an account's linked characters, as ``(kind, id)``.
+
+    A character that may have been sold and hasn't logged in since (``transfer_checks``) doesn't count.
+    """
     rows = db.all("SELECT c.char_id, c.corp_id, co.alliance_id FROM characters c "
-                  "LEFT JOIN corporations co ON co.corp_id = c.corp_id WHERE c.account_id=?", (account_id,))
+                  "LEFT JOIN corporations co ON co.corp_id = c.corp_id WHERE c.account_id=? "
+                  "AND c.char_id NOT IN (SELECT char_id FROM transfer_checks WHERE quarantined=1)", (account_id,))
     return {(kind, row[column]) for row in rows
             for kind, column in (("char", "char_id"), ("corp", "corp_id"), ("alliance", "alliance_id"))
             if row[column]}

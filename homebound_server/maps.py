@@ -9,6 +9,7 @@ from .db import Database, iso, stored_time, utc_now
 ROLES = ("owner", "manager", "editor", "viewer")
 EDIT_ROLES = ("owner", "manager", "editor")
 MANAGE_ROLES = ("owner", "manager")
+INVITE_LENGTH = 12                     # 60 bits: a code can't be guessed
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
@@ -26,8 +27,8 @@ def new_map_id() -> str:
     return "m_" + "".join(secrets.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(8))
 
 
-def new_code(prefix: str, length: int = 6) -> str:
-    """Return a readable random code such as ``INV-7Q2KXP``."""
+def new_code(prefix: str, length: int) -> str:
+    """Return a readable random code such as ``HB-7Q2K``."""
     return prefix + "".join(secrets.choice(INVITE_ALPHABET) for _ in range(length))
 
 
@@ -168,7 +169,7 @@ class Maps:
             raise MapError("forbidden", "Only the owner can make managers.")
         if not (1 <= hours <= 24 * 30 and 1 <= uses <= 100):
             raise MapError("invalid", "An invite lasts 1 hour to 30 days and has 1 to 100 uses.")
-        code = new_code("INV-")
+        code = new_code("INV-", INVITE_LENGTH)
         expires = iso(utc_now() + timedelta(hours=hours))
         self.db.execute("INSERT INTO invites (code, map_id, role, expires_at, uses_left, created_by) VALUES (?,?,?,?,?,?)",
                         (code, map_id, role, expires, uses, by))

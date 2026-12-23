@@ -1,5 +1,6 @@
 """Dialogs (spec: Dialog, NamingDialog): naming question + sig picker, connection editor."""
 from collections.abc import Callable
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QModelIndex, QObject, QRectF, QSize, Qt, QThread, QTimer, Signal
@@ -23,7 +24,7 @@ from ..validation import require_choice, require_integer, require_text, require_
 from ..mapping.scan_status import age_text
 from .menus import copy_icon, glyph_icon
 from .state import AppState
-from .widgets import RadioCard, caption
+from .widgets import Html, RadioCard, caption, plain_label
 from .wormhole_fields import WormholeFields
 
 BANNER_TOKENS = {"info": "accent", "warning": "warning", "success": "success", "danger": "danger"}
@@ -55,9 +56,9 @@ class ChoiceRow(RadioCard):
         row.setContentsMargins(PIXELS["sp-8"], PIXELS["sp-6"], PIXELS["sp-8"], PIXELS["sp-6"])
         row.setSpacing(int(PIXELS["sp-8"]))
         self.radio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.main = QLabel(main)
+        self.main = plain_label(main)
         self.main.setFont(font("mono-sig"))
-        self.secondary = QLabel(secondary)
+        self.secondary = plain_label(secondary)
         self.secondary.setProperty("role", "muted")
         row.addWidget(self.radio)
         row.addWidget(self.main)
@@ -128,7 +129,7 @@ class BaseDialog(QDialog):
     """Dialog layout: title and subtitle on bg-2, buttons in a footer on bg-1."""
 
     def __init__(self, parent: QWidget | None, title: str, subtitle: str = "") -> None:
-        """Create the frame; subclasses fill ``self.body`` and ``self.foot``."""
+        """Create the frame; subclasses fill ``self.body`` and ``self.foot``. The subtitle may be :class:`Html`."""
         super().__init__(parent)
         require_type(title, str, "title")
         self.setWindowTitle(title)
@@ -144,11 +145,11 @@ class BaseDialog(QDialog):
         self.body = QVBoxLayout(body)
         self.body.setContentsMargins(PIXELS["sp-16"], PIXELS["sp-16"], PIXELS["sp-16"], PIXELS["sp-12"])
         self.body.setSpacing(int(PIXELS["sp-8"]))
-        title_label = QLabel(title)
+        title_label = plain_label(title)
         title_label.setProperty("role", "title")
         self.body.addWidget(title_label)
         if subtitle:
-            subtitle_label = QLabel(subtitle)
+            subtitle_label = QLabel(subtitle) if isinstance(subtitle, Html) else plain_label(subtitle)
             subtitle_label.setProperty("role", "help")
             subtitle_label.setWordWrap(True)
             self.body.addWidget(subtitle_label)
@@ -275,7 +276,7 @@ class NamingDialog(BaseDialog):
         self.no = ChoiceRow(if_not, "No · another hole", "" if guess else "BEST GUESS", self.group)
         self.body.addWidget(self.yes)
         self.body.addWidget(self.no)
-        reason = QLabel(request.guess.reason)
+        reason = plain_label(request.guess.reason)
         reason.setProperty("role", "help")
         reason.setWordWrap(True)
         self.body.addWidget(reason)
@@ -455,8 +456,8 @@ class SignatureDialog(BaseDialog):
         self.setMinimumWidth(480)
         self.setMaximumWidth(560)
         if connection:
-            self.body.addWidget(banner("info", "⇄", f"Linked to the connection <b>{state.namer.display(connection.system_a)}"
-                                                    f" ↔ {state.namer.display(connection.system_b)}</b>. Saving updates it too."))
+            self.body.addWidget(banner("info", "⇄", f"Linked to the connection <b>{escape(state.namer.display(connection.system_a))}"
+                                                    f" ↔ {escape(state.namer.display(connection.system_b))}</b>. Saving updates it too."))
         self.caption("Group")
         self.group = QComboBox()
         self.group.setIconSize(QSize(16, 16))
@@ -583,7 +584,7 @@ class PromptDialog(BaseDialog):
             self.field.textChanged.connect(lambda current: end.setVisible(not current))
             end.setVisible(not text)
         self.body.addWidget(self.field)
-        self.help = QLabel(" ")
+        self.help = plain_label(" ")
         self.help.setProperty("role", "help")
         self.help.setWordWrap(True)
         self.body.addWidget(self.help)
@@ -591,7 +592,7 @@ class PromptDialog(BaseDialog):
         if self.check:
             self.check.setChecked(checked)
             self.body.addWidget(self.check)
-        note = QLabel(foot_note)
+        note = plain_label(foot_note)
         note.setStyleSheet(f"background: transparent; border: 0; color: {color('ink-faint').name()}; font-size: 12px;")
         self.foot.addWidget(note)
         self.foot.addStretch(1)
@@ -765,7 +766,7 @@ class AddSystemDialog(PromptDialog):
         self.state, self.connect_to = state, connect_to
         subtitle = "Placed where you right-clicked"
         if connect_to:
-            subtitle += f" · linked to <b>{state.namer.display(connect_to)}</b> (selected)"
+            subtitle = Html(f"{subtitle} · linked to <b>{escape(state.namer.display(connect_to))}</b> (selected)")
         super().__init__(parent, "Add system", subtitle, "System name", validate=self.validate_name,
                          primary="Add system", placeholder="J-name or system name, e.g. J161940 or Jita", mono=True,
                          hint="Stays marked ▲ unconfirmed until a character gets there.")
@@ -810,7 +811,7 @@ class RenameSystemsDialog(BaseDialog):
         lines = [f"{old} → {new}" for old, new in changes[:self.SHOWN]]
         if len(changes) > self.SHOWN:
             lines.append(f"… and {len(changes) - self.SHOWN} more")
-        self.preview = QLabel("\n".join(lines))
+        self.preview = plain_label("\n".join(lines))
         self.preview.setProperty("mono", "true")
         self.body.addWidget(self.preview)
         self.add_buttons(cancel_text="Keep names", primary_text=f"Rename {len(changes)}")
@@ -826,8 +827,8 @@ class ConfirmDeleteMapDialog(BaseDialog):
         super().__init__(parent, f"Delete the map “{name}”?", "This deletes its file.")
         self.body.addWidget(self._loss_summary(map_stats(path)))
         relative = path.name if path.parent.name != "maps" else f"maps/{path.name}"
-        details = QLabel(f"{'Home ' + home if home else 'No home'} · file "
-                         f"<span style=\"font-family: monospace\">{relative}</span>"
+        details = QLabel(f"{'Home ' + escape(home) if home else 'No home'} · file "
+                         f"<span style=\"font-family: monospace\">{escape(relative)}</span>"
                          " (+ -wal, -shm). Characters and settings are kept. "
                          "A backup is kept in Settings → Backups.")
         details.setProperty("role", "help")
@@ -1099,7 +1100,7 @@ class RestoreBackupDialog(BaseDialog):
             self.mode_group.addButton(button)
             button.toggled.connect(self._sync)
             self.body.addWidget(button)
-        note = QLabel(f"Replacing “{active_map}” closes and reopens it." if active_map in info.maps else "")
+        note = plain_label(f"Replacing “{active_map}” closes and reopens it." if active_map in info.maps else "")
         note.setProperty("role", "help")
         note.setVisible(bool(note.text()))
         self.body.addWidget(note)

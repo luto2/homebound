@@ -26,6 +26,7 @@ from ..validation import require_integer, require_text, require_type
 from ..mapping.scan_status import age_text
 from . import menus
 from .state import AppState
+from .widgets import plain_tooltip
 
 COLUMNS = ["", "Sig", "Group", "Type", "Name", "Seen", "Age", ""]
 (COLUMN_FLAG, COLUMN_SIGNATURE, COLUMN_GROUP, COLUMN_TYPE, COLUMN_NAME, COLUMN_SEEN, COLUMN_AGE,
@@ -339,7 +340,7 @@ class SignatureModel(QAbstractTableModel):
                 return "Click to expand" if row.collapsed else "Click to collapse"
             return row.title if role == Qt.ItemDataRole.DisplayRole and column == 0 else None
         if role == Qt.ItemDataRole.ToolTipRole:
-            return self._tooltip(row, column)
+            return plain_tooltip(self._tooltip(row, column))
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         return self._display_text(row, column)

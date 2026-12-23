@@ -1,6 +1,9 @@
 """Small Qt widgets and label helpers shared by the dialogs and the settings."""
+from html import escape
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import Qt as GuiQt
 from PySide6.QtWidgets import QButtonGroup, QFrame, QLabel, QRadioButton
 
 from ..theme.qss import repolish
@@ -13,6 +16,30 @@ def caption(text: str) -> QLabel:
     label = QLabel(text.upper())
     label.setProperty("role", "caption")
     return label
+
+
+class Html(str):
+    """Rich text whose variable parts went through ``html.escape``; any other string is shown as it is."""
+
+
+def plain_label(text: str = "") -> QLabel:
+    """Return a label that shows its text as it is, now and after ``setText``.
+
+    A QLabel takes a text with tags in it for HTML, and an ``<img>`` in a name from another member would load
+    a file or a network share. Use this for every text that can come from the server, a log or a paste.
+    """
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    return label
+
+
+def plain_tooltip(text: str) -> str:
+    """Return a tooltip text that Qt shows as it is, even with tags in it (see :func:`plain_label`)."""
+    require_type(text, str, "text")
+    if not GuiQt.mightBeRichText(text):
+        return text
+    return f"<qt>{escape(text, quote=False)}</qt>".replace("\n", "<br>")
 
 
 def isk(amount: float | int | None) -> str:
@@ -30,7 +57,7 @@ def help_label(text: str = "", role: str = "help", selectable: bool = False) -> 
 
     ``selectable``: the text can be selected with the mouse (for codes to copy).
     """
-    label = QLabel(text)
+    label = plain_label(text)
     label.setProperty("role", role)
     label.setWordWrap(True)
     if selectable:

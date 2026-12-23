@@ -18,6 +18,7 @@ from ..validation import require_integer, require_type
 from . import menus
 from .state import AppState
 from .watch_list import WatchList
+from .widgets import plain_label, plain_tooltip
 
 ROW_HEIGHT = 40
 SQUARE, SQUARE_GAP, MIN_STEP = 8, 2, 3
@@ -143,7 +144,7 @@ class RouteDelegate(QStyledItemDelegate):
         if event.type() == QEvent.Type.ToolTip and index.isValid():
             hop = self.hop_at(QRectF(option.rect), index.data(Qt.ItemDataRole.UserRole)[1], QPointF(event.pos()))
             if hop:
-                QToolTip.showText(event.globalPos(), hop_text(self.state, hop), view)
+                QToolTip.showText(event.globalPos(), plain_tooltip(hop_text(self.state, hop)), view)
                 return True
         return super().helpEvent(event, view, option, index)
 
@@ -211,7 +212,7 @@ class RouteDock(QWidget):
 
         header = QHBoxLayout()
         header.setContentsMargins(PIXELS["sp-8"], 0, PIXELS["sp-4"], 0)
-        self.origin_label = QLabel()
+        self.origin_label = plain_label()
         self.origin_label.setProperty("role", "help")
         self.options_button = QPushButton("⚙")
         self.options_button.setProperty("variant", "ghost")
@@ -279,7 +280,7 @@ class RouteDock(QWidget):
             route = self.routes[index] if known else None
             list_item = QListWidgetItem()
             list_item.setData(Qt.ItemDataRole.UserRole, (destination_id, route))
-            list_item.setToolTip(route_tooltip(state, route) if known else "Select a system to see the route")
+            list_item.setToolTip(plain_tooltip(route_tooltip(state, route)) if known else "Select a system to see the route")
             self.list.addItem(list_item)
         return len(destinations)
 

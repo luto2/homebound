@@ -8,9 +8,12 @@ from collections import defaultdict, deque
 from urllib.parse import urlencode
 
 from starlette.applications import Starlette
+from starlette.datastructures import MutableHeaders
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, WebSocketRoute
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from homebound.sync.protocol import CLIENT_ID, MAX_MESSAGE_BYTES, MIN_PROTOCOL, PROTOCOL, peer_protocol
@@ -25,7 +28,56 @@ from .service import Service
 log = logging.getLogger("homebound.server")
 SOCKETS_PER_ACCOUNT = 5
 LOGINS_PER_MINUTE = 10
+WRONG_INVITES_PER_MINUTE = 10             # per account
 IDLE_SECONDS = 90
+HELLO_SECONDS = 10                        # how long a new socket has to say who it is
+WAITING_SOCKETS_PER_ADDRESS = 20          # sockets of one IP that haven't said it yet
+MAX_BODY_BYTES = 32 * MAX_MESSAGE_BYTES   # a request body: the upload of a whole map
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+}
+
+
+class SecurityHeaders:
+    """Adds the security headers to every HTTP response, and ``no-store`` where it doesn't say how to cache it."""
+
+    def __init__(self, app: ASGIApp, https: bool) -> None:
+        """Wrap ``app``; ``https``: the server is reached over HTTPS, so browsers are told to insist on it."""
+        self.app = app
+        self.headers = SECURITY_HEADERS | ({"Strict-Transport-Security": "max-age=31536000"} if https else {})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Handle one request."""
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.update(self.headers)
+                headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+        await self.app(scope, receive, send_with_headers if scope["type"] == "http" else send)
+
+
+class BodyTooLarge(Exception):
+    """A request body over :data:`MAX_BODY_BYTES`."""
+
+
+async def read_body(request: Request) -> dict:
+    """Read a JSON object from a request, without taking in more than the limit.
+
+    Raises:
+        BodyTooLarge: When it is larger.
+        ValueError: If it isn't a JSON object.
+    """
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_BODY_BYTES:
+            raise BodyTooLarge
+    body = json.loads(raw or b"{}")
+    if not isinstance(body, dict):
+        raise ValueError("the body must be a JSON object")
+    return body
 
 
 def _version(text: str) -> tuple[int, ...]:
@@ -50,17 +102,22 @@ padding:.3rem .6rem;border-radius:6px;user-select:all}}a,button{{color:#7cc4ff}}
 def create_app(service: Service) -> Starlette:
     """Build the web app around a :class:`Service`."""
     login_hits: dict[str, deque] = defaultdict(deque)
+    wrong_invites: dict[int, deque] = defaultdict(deque)
     sockets: dict[int, set] = defaultdict(set)
+    waiting: dict[str, int] = defaultdict(int)          # IP -> sockets without a hello yet
+
+    def recent(hits: deque) -> int:
+        """Forget the hits older than a minute and return how many are left."""
+        while hits and time.monotonic() - hits[0] > 60:
+            hits.popleft()
+        return len(hits)
 
     def limited(request: Request) -> bool:
         """10 logins / code exchanges per IP per minute."""
-        address = request.client.host if request.client else "?"
-        hits, now = login_hits[address], time.monotonic()
-        while hits and now - hits[0] > 60:
-            hits.popleft()
-        if len(hits) >= LOGINS_PER_MINUTE:
+        hits = login_hits[request.client.host if request.client else "?"]
+        if recent(hits) >= LOGINS_PER_MINUTE:
             return True
-        hits.append(now)
+        hits.append(time.monotonic())
         return False
 
     def error(code: str, detail: str = "", status: int = 400, **extra) -> JSONResponse:
@@ -85,22 +142,21 @@ def create_app(service: Service) -> Starlette:
                 current = session(request)
                 body = {}
                 if request.method in ("POST", "PATCH", "PUT"):
-                    raw = await request.body()
-                    if len(raw) > 4 * MAX_MESSAGE_BYTES * 8:
-                        return error("too_large", status=413)
-                    body = json.loads(raw or b"{}")
-                    if not isinstance(body, dict):
-                        return error("invalid", "The body must be a JSON object.")
+                    body = await read_body(request)
                 result = handler(request, current, body)
                 return result if isinstance(result, Response) else JSONResponse(result)
             except AuthError as problem:
                 status = {"unauthorized": 401, "relogin_due": 401, "invalid": 400}.get(problem.code, 403)
                 return error(problem.code, str(problem), status)
             except (MapError, BillingError) as problem:
-                status = {"not_member": 403, "forbidden": 403, "map_deleted": 404, "unavailable": 503}.get(problem.code, 400)
+                status = {"not_member": 403, "forbidden": 403, "map_deleted": 404, "unavailable": 503,
+                          "rate_limited": 429}.get(problem.code, 400)
                 return error(problem.code, problem.detail, status)
+            except BodyTooLarge:
+                return error("too_large", status=413)
             except (ValueError, KeyError, TypeError) as problem:
-                return error("invalid", str(problem))
+                log.info("bad request to %s: %r", request.url.path, problem)     # the text is for us, not the client
+                return error("invalid", "The request isn't valid.")
         return endpoint
 
     # ------------------------------------------------------------ login (browser side)
@@ -109,6 +165,8 @@ def create_app(service: Service) -> Starlette:
             return page("Too many logins", "<p>Please wait a minute and try again.</p>", 429)
         query = request.query_params
         try:
+            if not query.get("port", "").isdecimal() and query.get("port"):
+                raise AuthError("invalid", "bad port")
             port = int(query["port"]) if query.get("port") else None
             state = service.auth.start_login(port, query.get("state", ""), query.get("link"))
         except (AuthError, ValueError) as problem:
@@ -159,18 +217,25 @@ def create_app(service: Service) -> Starlette:
             return page("Can't sign in", "<p>EVE's login didn't answer as expected. Please try again.</p>", 502)
         if port is None:
             return page("Signed in", f"<p>Paste this code into Homebound:</p><p><code>{html.escape(code)}</code></p>"
-                                     "<p>It works once, for 60 seconds.</p>")
+                                     "<p>It works once, for 60 seconds. It is only for your own Homebound: "
+                                     "never send it to anyone.</p>")
         return RedirectResponse(f"http://127.0.0.1:{port}/cb?" + urlencode({"code": code, "state": client_state}), 302)
 
     async def exchange(request: Request) -> Response:
         if limited(request):
             return error("rate_limited", status=429, retry_after=60)
         try:
-            body = json.loads(await request.body() or b"{}")
-            token = service.auth.exchange_code(str(body.get("code", "")), str(body.get("state", "")),
-                                               str(body.get("device", "")))
+            body = await read_body(request)
+            try:
+                account_id = session(request)["account_id"]      # linking an alt: the app is signed in already
+            except AuthError:
+                account_id = None
+            token = service.exchange_code(str(body.get("code", "")), str(body.get("state", "")),
+                                          str(body.get("device", "")), account_id)
         except AuthError as problem:
-            return error(problem.code, str(problem), 401)
+            return error(problem.code, str(problem), 403 if problem.code == "forbidden" else 401)
+        except BodyTooLarge:
+            return error("too_large", status=413)
         except ValueError:
             return error("invalid")
         return JSONResponse({"token": token})
@@ -249,7 +314,15 @@ def create_app(service: Service) -> Starlette:
                                                  request.path_params["code"])}
 
     def invite_accept(request, current, body):
-        return service.accept_invite(request.path_params["code"], current["account_id"])
+        wrong = wrong_invites[current["account_id"]]
+        if recent(wrong) >= WRONG_INVITES_PER_MINUTE:
+            raise MapError("rate_limited", "Too many wrong invite codes. Please wait a minute and try again.")
+        try:
+            return service.accept_invite(request.path_params["code"], current["account_id"])
+        except MapError as problem:
+            if problem.code == "invalid":
+                wrong.append(time.monotonic())
+            raise
 
     def member_patch(request, current, body):
         service.maps.set_role(request.path_params["map_id"], current["account_id"],
@@ -300,12 +373,28 @@ def create_app(service: Service) -> Starlette:
     async def health(request: Request) -> Response:
         try:
             return JSONResponse(service.health())
-        except Exception as problem:   # noqa: BLE001
-            return JSONResponse({"ok": False, "detail": str(problem)}, 503)
+        except Exception:   # noqa: BLE001
+            log.exception("health check failed")
+            return JSONResponse({"ok": False, "detail": "The database doesn't answer."}, 503)
 
     # ------------------------------------------------------------ WebSocket
     async def websocket(socket: WebSocket) -> None:
+        address = socket.client.host if socket.client else "?"
+        if waiting[address] >= WAITING_SOCKETS_PER_ADDRESS:
+            await socket.close()            # refused before it is accepted
+            return
+        waiting[address] += 1
+        try:
+            await serve_socket(socket, address)
+        finally:
+            waiting[address] -= 1           # serve_socket gives its place back at hello, and takes it again at the end
+            if not waiting[address]:
+                del waiting[address]
+
+    async def serve_socket(socket: WebSocket, address: str) -> None:
+        """Talk to one socket until it closes."""
         await socket.accept()
+        hello_until = time.monotonic() + HELLO_SECONDS
         outbox: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
         connection: Connection | None = None
@@ -318,6 +407,7 @@ def create_app(service: Service) -> Starlette:
             while True:
                 message = await outbox.get()
                 if message is None:
+                    await socket.close()
                     return
                 await socket.send_text(json.dumps(message))
 
@@ -325,8 +415,11 @@ def create_app(service: Service) -> Starlette:
         try:
             while True:
                 try:
-                    text = await asyncio.wait_for(socket.receive_text(), IDLE_SECONDS)
+                    text = await asyncio.wait_for(
+                        socket.receive_text(), IDLE_SECONDS if connection else hello_until - time.monotonic())
                 except TimeoutError:
+                    break
+                if connection is not None and connection.closed:
                     break
                 if len(text.encode()) > MAX_MESSAGE_BYTES:
                     outbox.put_nowait({"t": "error", "code": "too_large"})
@@ -362,7 +455,10 @@ def create_app(service: Service) -> Starlette:
                                            "detail": "too many sockets"})
                         break
                     connection = Connection(current["account_id"], client_id, deliver,
-                                            web=bool(message.get("web")), protocol=peer_protocol(message["protocol"]))
+                                            web=bool(message.get("web")), protocol=peer_protocol(message["protocol"]),
+                                            session_hash=current["token_hash"])
+                    service.hub.connected(connection)
+                    waiting[address] -= 1
                     sockets[current["account_id"]].add(connection.id)
                     outbox.put_nowait({"t": "welcome", "re": request_id, "account_id": current["account_id"],
                                        "protocol": PROTOCOL,
@@ -383,6 +479,7 @@ def create_app(service: Service) -> Starlette:
             pass
         finally:
             if connection is not None:
+                waiting[address] += 1
                 service.hub.disconnect(connection)
                 sockets[connection.account_id].discard(connection.id)
             outbox.put_nowait(None)
@@ -425,6 +522,7 @@ def create_app(service: Service) -> Starlette:
         Route(WORMHOLE_DATA_ROUTE, wormhole_data),
         WebSocketRoute("/ws", websocket),
     ]
-    app = Starlette(routes=routes)
+    app = Starlette(routes=routes, middleware=[
+        Middleware(SecurityHeaders, https=service.config.base_url.startswith("https://"))])
     app.state.service = service
     return app

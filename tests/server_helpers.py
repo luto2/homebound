@@ -22,11 +22,16 @@ class Harness:
         self.service = Service(self.config, eve=self.eve, universe=UNIVERSE)
         self.client = TestClient(create_app(self.service))
 
-    def login(self, char_id: int, name: str, link: str | None = None, device: str = "test") -> str:
-        """Run the whole loopback login for a character and return the session token."""
+    def login(self, char_id: int, name: str, link: str | None = None, device: str = "test",
+              token: str | None = None) -> str:
+        """Run the whole loopback login for a character and return the session token.
+
+        ``token`` is the session the app has already; linking an alt (``link``) needs it.
+        """
         code = self.login_code(char_id, name, link)
         return self.client.post("/api/login/exchange", json={"code": code, "state": "client-state",
-                                                             "device": device}).json()["token"]
+                                                             "device": device},
+                                headers={"Authorization": f"Bearer {token}"} if token else {}).json()["token"]
 
     def login_code(self, char_id: int, name: str, link: str | None = None) -> str:
         """Run the browser half of the loopback login and return the one-time code the app gets."""

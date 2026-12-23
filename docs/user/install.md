@@ -2,7 +2,7 @@
 
 - **Audience:** players installing Homebound.
 - **Scope:** every way to install and start Homebound, the one-time map data download and the first settings. Where the data ends up is in [Where your data lives](data.md).
-- **Kept current:** checked against `cb566b0` (2026-11-15). Update it when the installers, the packages or the first-start dialogs change.
+- **Kept current:** checked against `eb79c30` (2026-12-23). Update it when the installers, the packages or the first-start dialogs change.
 
 ## Linux: the install script
 
@@ -12,7 +12,7 @@ Paste this into a terminal (bash, zsh or fish). It installs the two libraries th
 curl -fsSL https://raw.githubusercontent.com/luto2/homebound/master/packaging/linux/install.sh | sh
 ```
 
-The script is [`packaging/linux/install.sh`](../../packaging/linux/install.sh) if you want to read it first. To uninstall:
+The script is [`packaging/linux/install.sh`](../../packaging/linux/install.sh) if you want to read it first. It installs the download only if it matches the release's `SHA256SUMS`. To uninstall:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/luto2/homebound/master/packaging/linux/install.sh | sh -s -- --uninstall

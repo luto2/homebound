@@ -1,6 +1,7 @@
 """Map canvas: system nodes, connection edges, the scene that holds them and the zoomable view."""
 import math
 from datetime import datetime, timezone
+from html import escape
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPen,
@@ -19,6 +20,7 @@ from ..universe.db import SIZE_NAMES, Universe
 from ..validation import require_integer, require_number, require_text, require_type
 from ..zkill import had_recent_kill
 from .activity_list import TOOLTIP_ROWS, kill_text
+from .widgets import plain_tooltip
 
 NODE_WIDTH, NODE_HEIGHT = PIXELS["size-node-w"], PIXELS["size-node-h"]
 W, H = NODE_WIDTH, NODE_HEIGHT  # short aliases kept for older importers
@@ -171,8 +173,8 @@ class SystemNode(QGraphicsObject):
         if not system:
             return str(self.system_id)
         number = self.state.namer.number_label(self.system_id)
-        lines = [f"<b>{self.state.namer.label(self.system_id)}</b>{f' ({number})' if number else ''} · {system.name}",
-                 f"{system.system_class} · {system.region}"]
+        title = f"<b>{escape(self.state.namer.label(self.system_id), quote=False)}</b>{f' ({number})' if number else ''} · {system.name}"
+        lines = [f"{system.system_class} · {system.region}"]
         if nearest := self.state.universe.nearest_hub(self.system_id):
             lines.append(f"Closest hub: {nearest[0]}, {nearest[1]} jump{'s' if nearest[1] != 1 else ''}")
         if system.effect:
@@ -201,7 +203,7 @@ class SystemNode(QGraphicsObject):
         if self.zkill:
             lines.extend(kill_text(kill, self.state.universe)
                          for kill in self.state.store.zkill_kills(self.system_id)[:TOOLTIP_ROWS])
-        return "<br>".join(lines)
+        return "<br>".join([title, *(escape(line, quote=False) for line in lines)])     # names, tickers and notes come from other members
 
     @property
     def known_space(self) -> bool:
@@ -566,7 +568,7 @@ class ConnectionEdge(QGraphicsItem):
         if not connection.confirmed:
             parts.append("Unconfirmed: drawn by hand, nobody has jumped it yet")
         parts.append(f"Age {age_text(connection.created_at)}")
-        return " · ".join(parts)
+        return plain_tooltip(" · ".join(parts))
 
     def adjust(self) -> None:
         """Curve from the facing sides of the two nodes (horizontal ports when side by side).

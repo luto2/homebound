@@ -63,7 +63,7 @@ def test_alts_link_to_the_same_account_and_unlink(harness) -> None:
     """A link code adds an alt; the last character can't be unlinked."""
     token = harness.login(91000001, "Kira")
     link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
-    harness.login(91000003, "Kira Alt", link=link)
+    harness.login(91000003, "Kira Alt", link=link, token=token)
     account = harness.api("GET", "/api/account", token).json()
     assert [character["name"] for character in account["characters"]] == ["Kira", "Kira Alt"]
     other = harness.login(91000004, "Other")
@@ -322,7 +322,7 @@ def test_alliance_members_get_their_free_maps(harness) -> None:
     harness.service.billing.free_maps = {("alliance", 99000001): 2}
     kira = harness.login(91000001, "Kira")
     link = harness.api("POST", "/api/account/characters", kira).json()["link_code"]
-    harness.login(91000002, "Kira Alt", link=link)
+    harness.login(91000002, "Kira Alt", link=link, token=kira)
     account = harness.api("GET", "/api/account", kira).json()
     assert account["free_maps"] == 2 and account["trial_available"]
     one = harness.api("POST", "/api/maps", kira, json={"name": "One", "client_id": A, "ops": []}).json()
