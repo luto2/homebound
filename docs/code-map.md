@@ -8,7 +8,7 @@ haven't touched yet, and when you need the file behind something you see in the 
   tooling and tests. How to *use* the app is in the [user guide](user/README.md); how the parts fit together is in [`architecture.md`](architecture.md); how the UI should
   *look* is in Quantum Works Design, the private submodule `design/qwd/`; why things were built the way they
   are is in the plans in [`docs/plans/`](plans/README.md).
-- **Kept current:** checked against `master` at 1.0.0 (2026-11-09), with the docs paths and the doc check of 2026-11-14, the ESI check of 2026-11-14 (`7af1861`) the distro CI of 2026-11-14 (`6af4ae2`) the Python 3.15 fix of 2026-11-15 (`dc9ca41`) the wormhole data of 2026-11-15 (`cb566b0`) the CI scope of 2026-11-16 (`bb7a318`) the server's wormhole download folder of 2026-11-16 the hole numbers, sig picker and return bookmarks of 2026-11-23 (`605b8dc`) and the overlay's bookmark order of 2026-12-02 (`2090244`) the cloud hole restart of 2026-12-02 (`eaac143`) and the push gate's mypy step of 2026-12-02 (`ad89248`) and the Jev shadow review of 2026-12-02 and the security fixes of 2026-12-23. Files and symbols are named
+- **Kept current:** checked against `master` at 1.0.0 (2026-11-09), with the docs paths and the doc check of 2026-11-14, the ESI check of 2026-11-14 (`7af1861`) the distro CI of 2026-11-14 (`6af4ae2`) the Python 3.15 fix of 2026-11-15 (`dc9ca41`) the wormhole data of 2026-11-15 (`cb566b0`) the CI scope of 2026-11-16 (`bb7a318`) the server's wormhole download folder of 2026-11-16 the hole numbers, sig picker and return bookmarks of 2026-11-23 (`605b8dc`) and the overlay's bookmark order of 2026-12-02 (`2090244`) the cloud hole restart of 2026-12-02 (`eaac143`) and the push gate's mypy step of 2026-12-02 (`ad89248`) and the Jev shadow review of 2026-12-02 and the security fixes of 2026-12-23 and the server's recovery message of 2026-12-25. Files and symbols are named
   instead of line numbers, because line numbers go stale with every edit. When you move a feature
   or add a module, update its row here in the same commit.
 
@@ -333,7 +333,7 @@ and the server setup in [`plans/done/hosting-hetzner.md`](plans/done/hosting-het
 | `esi.py` | SSO, public ESI lookups, receiver wallet and mail |
 | `mailer.py` | Receipt mails |
 | `events.py` | Admin event outbox and Discord webhook |
-| `jobs.py` | Timers; EVE downtime grace (504s held 10:55–11:15 UTC, ESI pull at 11:15, retry 11:30) |
+| `jobs.py` | Timers; EVE downtime grace (504s held 10:55–11:15 UTC, ESI pull at 11:15, retry 11:30); a job reported as failing is reported once more when it works again (`Jobs.reported`) |
 | `prune.py` | Server-side auto-prune |
 | `config.py` | Settings from the environment; `wormhole_data_path` (`HB_WORMHOLE_DATA`) |
 

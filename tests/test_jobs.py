@@ -23,7 +23,9 @@ class FakeService:
         self.runs: dict[str, int] = {}
         self.errors: dict[str, Exception] = {}
         self.problems: list[str] = []
-        self.events = SimpleNamespace(server_problem=self.problems.append, flush=lambda: None)
+        self.recoveries: list[str] = []
+        self.events = SimpleNamespace(server_problem=self.problems.append, server_recovered=self.recoveries.append,
+                                      flush=lambda: None)
         self.hub = SimpleNamespace(expire_presence=lambda: None, trim_tail=lambda: None)
 
     def __getattr__(self, name: str):
@@ -99,6 +101,7 @@ def test_still_down_at_1115_waits_until_1130_and_recovers_quietly() -> None:
     service.errors = {}
     asyncio.run(jobs.tick(at(11, 30)))
     assert service.problems == []
+    assert service.recoveries == []                         # the failure was never reported
     assert service.runs["poll_wallet"] == 3
 
 
@@ -112,6 +115,9 @@ def test_still_down_at_1130_is_reported_once() -> None:
     jobs.last_success -= jobs_module.POLLER_SILENT_SECONDS + 1
     asyncio.run(jobs.tick(at(12, 0)))                       # no second "silent for 2 h" on top
     assert service.problems == ["poll_wallet failed at 11:30 UTC, still after downtime: 504"]
+    service.errors = {}
+    tick(jobs, at(12, 30))
+    assert service.recoveries == ["poll_wallet works again"]
 
 
 def test_the_pull_runs_once_a_day_and_not_after_a_late_start() -> None:
@@ -133,3 +139,18 @@ def test_the_silent_poller_warning_waits_out_downtime() -> None:
     assert service.problems == []
     asyncio.run(jobs.tick(at(13, 0)))
     assert service.problems == ["the wallet poller has been silent for more than 2 h"]
+    tick(jobs, at(13, 1))
+    assert service.recoveries == ["poll_wallet works again"]
+
+
+def test_a_reported_job_is_reported_once_when_it_works_again() -> None:
+    service = FakeService()
+    jobs = Jobs(service)
+    service.errors["poll_wallet"] = status_error(504)
+    tick(jobs, at(17, 0))
+    tick(jobs, at(18, 0))
+    assert service.recoveries == []                         # still down
+    service.errors = {}
+    tick(jobs, at(19, 0))
+    tick(jobs, at(20, 0))
+    assert service.recoveries == ["poll_wallet works again"]

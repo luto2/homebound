@@ -3,7 +3,8 @@ and the daily wormhole data for the clients' first-start build.
 
 EVE's daily downtime starts at 11:00 UTC and ESI answers 502/503/504 while it lasts. Those errors are
 only logged from 10:55 to 11:15 UTC; at 11:15 every ESI job runs once. If ESI is still down then, the
-jobs run again at 11:30, and only a failure at 11:30 goes to the webhook.
+jobs run again at 11:30, and only a failure at 11:30 goes to the webhook. A job whose failure went to the
+webhook is reported there once more when it works again.
 """
 import asyncio
 import logging
@@ -99,6 +100,8 @@ class Jobs:
         self.last: dict[str, float] = {}
         self.last_success = time.monotonic()
         self.warned = False
+        # ponytail: in memory, so a restart during an outage loses the "works again" message
+        self.reported: set[str] = set()      # jobs whose failure went to the webhook and that haven't worked since
         self.downtime = Downtime()
 
     async def run(self, name: str) -> Exception | None:
@@ -113,6 +116,9 @@ class Jobs:
             return error
         if name == "poll_wallet":
             self.last_success, self.warned = time.monotonic(), False
+        if name in self.reported:
+            self.reported.discard(name)
+            self.service.events.server_recovered(f"{name} works again")
         return None
 
     def report(self, name: str, error: Exception, now: datetime) -> None:
@@ -123,6 +129,7 @@ class Jobs:
             log.info("%s hit EVE downtime (%s); the ESI pull after downtime checks again", name, error)
             return
         self.service.events.server_problem(f"{name} failed: {error}")
+        self.reported.add(name)
 
     async def pull(self, stage: str) -> None:
         """Run every ESI job once after downtime; report what fails (a downtime error at 11:15 waits until 11:30)."""
@@ -138,6 +145,7 @@ class Jobs:
         when = "at 11:30 UTC, still after downtime" if stage == "retry" else "in the 11:15 UTC pull after downtime"
         for name, error in errors.items():
             self.service.events.server_problem(f"{name} failed {when}: {error}")
+            self.reported.add(name)
             if name == "poll_wallet":
                 self.warned = True           # already reported; the silent-poller warning would repeat it
 
@@ -158,6 +166,7 @@ class Jobs:
                 and time.monotonic() - self.last_success > POLLER_SILENT_SECONDS):
             self.service.events.server_problem("the wallet poller has been silent for more than 2 h")
             self.warned = True
+            self.reported.add("poll_wallet")
 
 
 async def run_jobs(service: Service) -> None:
