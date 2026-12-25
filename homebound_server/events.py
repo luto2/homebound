@@ -23,6 +23,7 @@ TITLES = {
     "trial_refused": ("Trial refused", ORANGE),
     "unmatched_donation": ("Unmatched donation", ORANGE),
     "server_problem": ("Server problem", RED),
+    "server_recovered": ("Server recovered", GREEN),
     "billing_state": ("Billing state change", PURPLE),
     "character_transferred": ("Character transferred", GREY),
     "receiver_linked": ("Receiving character linked", GREEN),
@@ -79,6 +80,10 @@ class Events:
     def server_problem(self, what: str) -> int:
         """Poller failures, ESI errors, disk."""
         return self.add("server_problem", what=what)
+
+    def server_recovered(self, what: str) -> int:
+        """A job that was reported as failing works again."""
+        return self.add("server_recovered", what=what)
 
     def billing_state(self, payer_id: int, old: str, new: str) -> int | None:
         """A payer's maps going to warning, read-only or deleted (can be muted)."""
@@ -169,7 +174,7 @@ class Events:
             if payload.get("journal_id") is not None:
                 fields.append(("Journal ID", str(payload["journal_id"])))
                 footer = f"After a refund: homebound-server admin refunded {payload['journal_id']}"
-        elif kind == "server_problem":
+        elif kind in ("server_problem", "server_recovered"):
             text = payload.get("what", "")
         elif kind == "billing_state":
             text = (f"The maps of {self._payer(payload['payer_id'], cache)} are now "

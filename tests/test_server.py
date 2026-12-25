@@ -701,6 +701,10 @@ def test_health_and_webhook_outbox(harness) -> None:
     fake = Fake()
     assert harness.service.events.flush(fake) == 1 and "disk 81%" in fake.sent[0]["embeds"][0]["description"]
     assert harness.service.events.flush(fake) == 0
+    harness.service.events.server_recovered("poll_wallet works again")
+    assert harness.service.events.flush(fake) == 1
+    embed = fake.sent[1]["embeds"][0]
+    assert (embed["title"], embed["description"]) == ("Homebound · Server recovered", "poll_wallet works again")
 
 
 def test_payments_get_a_receipt_and_unassigned_ones_a_problem_mail(harness) -> None:
