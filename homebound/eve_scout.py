@@ -4,15 +4,19 @@ GET https://api.eve-scout.com/v2/public/signatures returns every wormhole EVE-Sc
 Thera and Turnur; each entry has both ends (``out_system_id`` is Thera/Turnur, ``in_system_id`` the
 other side), the largest ship that fits and when the hole expires. The list is kept in memory only.
 """
+from __future__ import annotations
+
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
-
-import httpx
+from typing import TYPE_CHECKING
 
 from .http import BackgroundFetcher, make_client, parse_utc
 from .routing import ScoutLink
 from .validation import is_int, is_number, require_type
+
+if TYPE_CHECKING:
+    import httpx
 
 API_URL = "https://api.eve-scout.com/v2/public/signatures"
 REFRESH_INTERVAL = 5 * 60     # seconds between fetches
@@ -127,6 +131,7 @@ class EveScoutFetcher(BackgroundFetcher):
         Returns:
             True if new links were stored.
         """
+        import httpx                       # on first use: it takes long to load
         try:
             response = client.get(API_URL)
             response.raise_for_status()

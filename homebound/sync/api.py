@@ -1,9 +1,12 @@
 """The client's HTTPS calls to the sync server (protocol §10). The client makes no ESI calls."""
-from typing import Any
+from __future__ import annotations
 
-import httpx
+from typing import TYPE_CHECKING, Any
 
 from ..http import ssl_context, user_agent
+
+if TYPE_CHECKING:
+    import httpx
 
 
 class ApiError(Exception):
@@ -22,6 +25,7 @@ class SyncApi:
         """Talk to ``server`` (e.g. ``https://homebound.luthopian.de``)."""
         self.server = server.rstrip("/")
         self.token = token
+        import httpx                       # on first use: it takes long to load
         self.http = httpx.Client(base_url=self.server, timeout=20, headers={"User-Agent": user_agent("cloud sync")},
                                  transport=transport, verify=ssl_context())
 
@@ -36,6 +40,7 @@ class SyncApi:
             ApiError: For an error answer or no answer (``offline``).
         """
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        import httpx
         try:
             response = self.http.request(method, path, headers=headers, **kwargs)
         except httpx.HTTPError as error:
@@ -52,6 +57,7 @@ class SyncApi:
     # ------------------------------------------------------------ login and sessions
     def login_url(self, port: int | None, state: str, link: str | None = None) -> str:
         """Return the browser URL that starts the SSO login."""
+        import httpx
         query = httpx.QueryParams({"state": state} | ({"port": str(port)} if port else {}) | ({"link": link} if link else {}))
         return f"{self.server}/login?{query}"
 

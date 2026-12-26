@@ -2,12 +2,14 @@
 
 - **Audience:** anyone building or changing the Linux packages.
 - **Scope:** the AppImage and the AUR package, the desktop entry and the code that has to agree with them. The shared build is in [`../README.md`](../README.md).
-- **Kept current:** checked against `eb79c30` (2026-12-23). Update it when the AppImage scripts, the desktop entry or the install script change.
+- **Kept current:** checked against `be757e9` (2026-12-26). Update it when the AppImage scripts, the desktop entry or the install script change.
 
 The Linux packages are an AppImage and an AUR package.
 
 `build_appimage.sh` wraps the PyInstaller folder `dist/homebound` into
 `dist/Homebound-<version>-x86_64.AppImage`. `AppRun` is the image's entry point.
+It strips the debug symbols of the Python that GitHub's runners have (26 MB), and compresses in 512 KB blocks:
+larger ones save another 1 MB but make each start slower.
 
 `aur/PKGBUILD.in` is the template for the AUR package. The release workflow fills in the version and
 checksum. It installs the wheel, and puts `statics_resolved.json` and `wormhole_data.json` in `/usr/share/homebound`.

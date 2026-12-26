@@ -2,7 +2,7 @@
 
 - **Audience:** someone who does not know the code yet: the owner, contributors and coding agents.
 - **Scope:** how the parts of Homebound fit together, what each owns and what it must never do. The file behind a feature is in [`code-map.md`](code-map.md); how to use the app is in the [user guide](user/README.md).
-- **Kept current:** checked against `eaac143` (2026-12-02). Update it when a part is added or removed, when data starts to flow a new way, or when the sync protocol number changes (now protocol 3, the oldest accepted is 1).
+- **Kept current:** checked against `be757e9` (2026-12-26). Update it when a part is added or removed, when data starts to flow a new way, or when the sync protocol number changes (now protocol 3, the oldest accepted is 1).
 
 ## The parts
 
@@ -36,6 +36,7 @@ Read the diagram left to right: log lines and pastes turn into map changes; the 
 - **Owns:** reading the Local logs (`homebound/logs/`), turning jumps and pastes into map changes (`homebound/mapping/`: tracker, naming, signature parser, chain), and storing the map with undo and change recording (`homebound/mapdb/store.py`).
 - **Never:** needs an EVE login. The client does not call ESI. It learns where a character is only from the chat logs.
 - **Never:** lets a UI class write to the database directly. Changes go through `Store`, so undo and sync see them.
+- The log watcher reacts to file change events (`QFileSystemWatcher`); a slow poll catches what isn't reported. `Store` keeps the systems and connections it has read until something is written to the file, so views can ask for them as often as they like. The records it returns are shared: never change one.
 - Files: [code-map §3 and §4](code-map.md#3-features-and-where-they-live).
 
 ### Static data: the universe file
@@ -50,6 +51,7 @@ Read the diagram left to right: log lines and pastes turn into map changes; the 
 - **Owns:** the main window, the map scene, the docks and dialogs (`homebound/ui/`), the theme (`homebound/theme/`) and the overlay window. `AppState` (`homebound/ui/state.py`) owns the store, the universe, the tracker and the background workers, and tells the widgets what changed through Qt signals.
 - **Never:** holds logic that could live lower. The packages below `ui/` do not import Qt widgets, so they can be tested without a window.
 - The overlay follows the focused EVE client through `homebound/platform/` (a KWin script on Plasma, X11 tools, or the Windows API).
+- After a map change the scene compares each node and edge with the store and touches only what differs (`MapScene.rebuild`). Whatever a node shows has to be part of that comparison (`NodeDetails`), or it won't be repainted.
 - Files: [code-map §1 and §3](code-map.md#1-layers-at-a-glance).
 
 ### External services: zKillboard, EVE-Scout and ESI
@@ -62,6 +64,7 @@ Read the diagram left to right: log lines and pastes turn into map changes; the 
 
 - **Owns:** shared cloud maps. Clients send operations (per-field changes with a hybrid logical clock); the server merges them last-writer-wins per field and broadcasts the result. Code shared by both sides lives in `homebound/sync/` (`protocol.py`, `merge.py`, `hlc.py`), so both merge the same way. The server (`homebound_server/`) also holds accounts through EVE SSO, billing by ISK payment to a receiving character, and presence, and serves the merged wormhole data for the clients' first-start build (public, no sign-in; see the static data section above).
 - **Never:** is required. A local map never touches the network. A client that cannot reach the server keeps working and resends its outbox when it reconnects.
+- The server saves all pushes that arrive in one turn of its event loop in one transaction, and only then answers and broadcasts them (`Hub.push_all`). A broadcast is encoded, compressed and framed once for all sockets (`homebound_server/frames.py`); what goes over the wire is the same as before. Roles and billing states are looked up again after every write to the database and in every new second.
 - A protocol change deploys the server first, then the client is released. The server deploys itself from a published GitHub release, but only one that bumps `VERSION` in `homebound_server/service.py`; a client-only release leaves it alone ([`homebound_server/CLAUDE.md`](../homebound_server/CLAUDE.md)). The wire format is in [`plans/done/sync-protocol.md`](plans/done/sync-protocol.md), the design in [`plans/done/cloud-sync-plan.md`](plans/done/cloud-sync-plan.md) and the operation in [`plans/done/hosting-hetzner.md`](plans/done/hosting-hetzner.md).
 - Files: [code-map §5](code-map.md#5-cloud-sync).
 

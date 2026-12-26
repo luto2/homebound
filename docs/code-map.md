@@ -8,7 +8,7 @@ haven't touched yet, and when you need the file behind something you see in the 
   tooling and tests. How to *use* the app is in the [user guide](user/README.md); how the parts fit together is in [`architecture.md`](architecture.md); how the UI should
   *look* is in Quantum Works Design, the private submodule `design/qwd/`; why things were built the way they
   are is in the plans in [`docs/plans/`](plans/README.md).
-- **Kept current:** checked against `master` at 1.0.0 (2026-11-09), with the docs paths and the doc check of 2026-11-14, the ESI check of 2026-11-14 (`7af1861`) the distro CI of 2026-11-14 (`6af4ae2`) the Python 3.15 fix of 2026-11-15 (`dc9ca41`) the wormhole data of 2026-11-15 (`cb566b0`) the CI scope of 2026-11-16 (`bb7a318`) the server's wormhole download folder of 2026-11-16 the hole numbers, sig picker and return bookmarks of 2026-11-23 (`605b8dc`) and the overlay's bookmark order of 2026-12-02 (`2090244`) the cloud hole restart of 2026-12-02 (`eaac143`) and the push gate's mypy step of 2026-12-02 (`ad89248`) and the Jev shadow review of 2026-12-02 and the security fixes of 2026-12-23 and the server's recovery message of 2026-12-25. Files and symbols are named
+- **Kept current:** checked against `master` at 1.0.0 (2026-11-09), with the docs paths and the doc check of 2026-11-14, the ESI check of 2026-11-14 (`7af1861`) the distro CI of 2026-11-14 (`6af4ae2`) the Python 3.15 fix of 2026-11-15 (`dc9ca41`) the wormhole data of 2026-11-15 (`cb566b0`) the CI scope of 2026-11-16 (`bb7a318`) the server's wormhole download folder of 2026-11-16 the hole numbers, sig picker and return bookmarks of 2026-11-23 (`605b8dc`) and the overlay's bookmark order of 2026-12-02 (`2090244`) the cloud hole restart of 2026-12-02 (`eaac143`) and the push gate's mypy step of 2026-12-02 (`ad89248`) and the Jev shadow review of 2026-12-02 and the security fixes of 2026-12-23 and the server's recovery message of 2026-12-25 and the speed work of 2026-12-26. Files and symbols are named
   instead of line numbers, because line numbers go stale with every edit. When you move a feature
   or add a module, update its row here in the same commit.
 
@@ -45,8 +45,8 @@ haven't touched yet, and when you need the file behind something you see in the 
   platform/ — data folders, focus tracking per OS          settings.py, backup.py, validation.py — shared
 ```
 
-The packages below `ui/` don't import Qt widgets. `logs/watcher.py` uses Qt only for its timer
-wrapper, `LogWatcher`; `LogScanner` next to it is plain Python. Keep new logic in the lower layers
+The packages below `ui/` don't import Qt widgets. `logs/watcher.py` uses Qt only for its timer and
+file event wrapper, `LogWatcher`; `LogScanner` next to it is plain Python. Keep new logic in the lower layers
 so it can be tested without a window.
 
 ## 2. Start-up
@@ -217,7 +217,7 @@ detail.
 | Module | Owns |
 |---|---|
 | `parser.py` | Log file names, headers and system-change lines |
-| `watcher.py` | Polling the newest log per character |
+| `watcher.py` | Following the newest log per character: file change events, with a poll as the fallback |
 | `replay.py` | `python -m homebound.logs.replay`: run logs through the tracker without the UI |
 
 ### `homebound/mapdb/`
@@ -300,7 +300,7 @@ and the server setup in [`plans/done/hosting-hetzner.md`](plans/done/hosting-het
 | Module | Owns |
 |---|---|
 | `protocol.py` | Ops, their fields and checks, keys, Store change → op |
-| `merge.py` | Per-field last-writer-wins merge, `MapState`, batch checks |
+| `merge.py` | Per-field last-writer-wins merge, `MapState` (`Overlay` to try a batch), batch checks |
 | `hlc.py` | Hybrid logical clock |
 
 ### Client only
@@ -323,7 +323,8 @@ and the server setup in [`plans/done/hosting-hetzner.md`](plans/done/hosting-het
 | `__main__.py` | `homebound-server` and the admin CLI |
 | `service.py` | All parts wired together, periodic jobs; `refresh_wormhole_data` builds the wormhole data clients download |
 | `app.py` | Starlette HTTPS API and the WebSocket endpoint; `wormhole_data` serves `GET /api/static-data/wormhole-data.json` |
-| `hub.py` | Live map state, joins, pushes, broadcasts, presence |
+| `hub.py` | Live map state, joins, pushes (`Hub.push_all` saves a group together, `PushGroup` collects it), broadcasts, presence |
+| `frames.py` | Messages encoded once for all sockets (`SharedMessage`, `SharedGroup`) and the uvicorn WebSocket protocol that writes them |
 | `db.py` | Server SQLite database |
 | `auth.py` | Accounts, characters, sessions, SSO round trip |
 | `maps.py` | Cloud maps, members, roles, invites, owner transfer |
@@ -366,6 +367,7 @@ Server ops files (Litestream, restore test, `hb-deploy` auto-deploy timer) are i
 | Which checks a change needs (docs, server or full), shared by CI and the push gate; tests in `tests/test_ci_scope.py` | `tools/ci_scope.py` `scope_of` |
 | Tests on Arch, Fedora, Debian and openSUSE on the push gate's `ci/<sha>` branches and master, not blocking (containers, each distribution's Python, as a normal user) | `.github/workflows/distros.yml` |
 | Push gate (doc check, local tests, mypy with a Haiku fix that is committed onto the pushed branch, CI, two reviewers) | `tools/push_gate.py` (`mypy`, `haiku_fix`); `.githooks/pre-push`; Jev shadow test review (logged to `.git/push-gate/jev-shadow.jsonl`, never decides): `tools/jev_review.py` |
+| Speed benchmark (jump latency through a real server, idle CPU, server load, imports); tests that the shortcuts give the plain result in `tests/test_fast_paths.py`, `tests/test_fast_server.py` and `tests/test_sync_convergence.py` | `tools/benchmark.py`; results of 2026-12-26 in [`docs/investigations/2026-12-26-performance.md`](investigations/2026-12-26-performance.md) |
 | Doc check (dead links, header blocks); tests in `tests/test_check_docs.py` | `tools/check_docs.py`; `docs` job in `test.yml` |
 | Package metadata, scripts, coverage settings | `pyproject.toml` |
 | UI specs and mockups | `design/qwd/projects/homebound/` in the QWD submodule (Qt notes in `qt-implementation.md`); never edited here, changes are QWD requests |

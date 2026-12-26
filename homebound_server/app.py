@@ -3,9 +3,11 @@ import asyncio
 import html
 import json
 import logging
+import threading
 import time
 from collections import defaultdict, deque
 from urllib.parse import urlencode
+from weakref import WeakKeyDictionary
 
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
@@ -21,7 +23,8 @@ from homebound.universe.build_static import WORMHOLE_DATA_ROUTE
 
 from .auth import AuthError
 from .billing import BillingError
-from .hub import Connection
+from .frames import EXTENSION, SharedGroup, SharedMessage, encode, next_messages
+from .hub import Connection, PushGroup
 from .maps import MapError
 from .service import Service
 
@@ -378,6 +381,8 @@ def create_app(service: Service) -> Starlette:
             return JSONResponse({"ok": False, "detail": "The database doesn't answer."}, 503)
 
     # ------------------------------------------------------------ WebSocket
+    push_groups: WeakKeyDictionary[asyncio.AbstractEventLoop, PushGroup] = WeakKeyDictionary()   # one but in tests
+
     async def websocket(socket: WebSocket) -> None:
         address = socket.client.host if socket.client else "?"
         if waiting[address] >= WAITING_SOCKETS_PER_ADDRESS:
@@ -396,21 +401,61 @@ def create_app(service: Service) -> Starlette:
         await socket.accept()
         hello_until = time.monotonic() + HELLO_SECONDS
         outbox: asyncio.Queue = asyncio.Queue()
-        loop = asyncio.get_running_loop()
+        loop, thread = asyncio.get_running_loop(), threading.get_ident()
         connection: Connection | None = None
 
-        def deliver(message: dict | None) -> None:
-            # the hub may call this from another thread (jobs) or another socket's loop
-            loop.call_soon_threadsafe(outbox.put_nowait, message)
+        protocol = socket.scope.get("extensions", {}).get(EXTENSION, {}).get("protocol")
+        unsent = 0                          # how much is in the outbox or being written by writer()
+
+        from_threads: deque[dict | SharedGroup | None] = deque()       # put by other threads, not yet by this one
+
+        def put(message: dict | SharedGroup | None) -> None:
+            put_from_threads()                          # what another thread sent first goes first
+            put_next(message)
+
+        def put_from_threads() -> None:
+            while from_threads:
+                put_next(from_threads.popleft())
+
+        def put_next(message: dict | SharedGroup | None) -> None:
+            nonlocal unsent
+            if unsent == 0 and message is not None and protocol is not None and protocol.has_room:
+                protocol.write_now(message)              # nothing is waiting, so this one needn't either
+                return
+            unsent += 1
+            outbox.put_nowait(message)
+
+        def deliver(message: dict | SharedGroup | None) -> None:
+            if threading.get_ident() == thread:
+                put(message)
+            else:         # the hub was called from another thread (a job, an API request)
+                from_threads.append(message)
+                loop.call_soon_threadsafe(put_from_threads)
+
+        async def send(messages: list) -> None:
+            if protocol is not None:
+                await protocol.send_messages(messages)
+                return
+            for each in messages:      # another server than ours (the tests' client)
+                for message in each.messages if isinstance(each, SharedGroup) else [each]:
+                    await socket.send_text(message.text if isinstance(message, SharedMessage) else encode(message))
 
         async def writer() -> None:
+            nonlocal unsent
             while True:
-                message = await outbox.get()
-                if message is None:
+                messages = await next_messages(outbox)
+                taken = len(messages)
+                closing = None in messages
+                if closing:
+                    messages = messages[:messages.index(None)]
+                if messages:
+                    await send(messages)
+                unsent -= taken
+                if closing:
                     await socket.close()
                     return
-                await socket.send_text(json.dumps(message))
 
+        pushes = push_groups.setdefault(loop, PushGroup(service.hub))
         writer_task = asyncio.create_task(writer())
         try:
             while True:
@@ -422,36 +467,36 @@ def create_app(service: Service) -> Starlette:
                 if connection is not None and connection.closed:
                     break
                 if len(text.encode()) > MAX_MESSAGE_BYTES:
-                    outbox.put_nowait({"t": "error", "code": "too_large"})
+                    put({"t": "error", "code": "too_large"})
                     continue
                 try:
                     message = json.loads(text)
                 except ValueError:
-                    outbox.put_nowait({"t": "error", "code": "invalid"})
+                    put({"t": "error", "code": "invalid"})
                     continue
                 if not isinstance(message, dict):
                     continue
                 kind, request_id = message.get("t"), message.get("id")
                 if connection is None:
                     if kind != "hello":
-                        outbox.put_nowait({"t": "error", "re": request_id, "code": "unauthorized"})
+                        put({"t": "error", "re": request_id, "code": "unauthorized"})
                         continue
                     if not isinstance(message.get("protocol"), int) or message["protocol"] < MIN_PROTOCOL \
                             or _version(message.get("app", "0")) < _version(service.config.min_app):
-                        outbox.put_nowait({"t": "error", "re": request_id, "code": "upgrade_required",
+                        put({"t": "error", "re": request_id, "code": "upgrade_required",
                                            "min_app": service.config.min_app})
                         break
                     try:
                         current = service.auth.session(str(message.get("token", "")))
                     except AuthError as problem:
-                        outbox.put_nowait({"t": "error", "re": request_id, "code": problem.code})
+                        put({"t": "error", "re": request_id, "code": problem.code})
                         break
                     client_id = str(message.get("client_id", ""))
                     if not CLIENT_ID.match(client_id):
-                        outbox.put_nowait({"t": "error", "re": request_id, "code": "invalid", "detail": "bad client_id"})
+                        put({"t": "error", "re": request_id, "code": "invalid", "detail": "bad client_id"})
                         break
                     if len(sockets[current["account_id"]]) >= SOCKETS_PER_ACCOUNT:
-                        outbox.put_nowait({"t": "error", "re": request_id, "code": "rate_limited",
+                        put({"t": "error", "re": request_id, "code": "rate_limited",
                                            "detail": "too many sockets"})
                         break
                     connection = Connection(current["account_id"], client_id, deliver,
@@ -460,29 +505,32 @@ def create_app(service: Service) -> Starlette:
                     service.hub.connected(connection)
                     waiting[address] -= 1
                     sockets[current["account_id"]].add(connection.id)
-                    outbox.put_nowait({"t": "welcome", "re": request_id, "account_id": current["account_id"],
+                    put({"t": "welcome", "re": request_id, "account_id": current["account_id"],
                                        "protocol": PROTOCOL,
                                        "characters": service.auth.characters(current["account_id"]),
                                        "server_time": int(time.time() * 1000)})
                     continue
+                if kind == "push":
+                    pushes.add(connection, message)
+                    continue
+                pushes.run()                 # the answers keep the order of the messages
                 if kind == "ping":
-                    outbox.put_nowait({"t": "pong", "re": request_id, "server_time": int(time.time() * 1000)})
+                    put({"t": "pong", "re": request_id, "server_time": int(time.time() * 1000)})
                 elif kind == "join":
                     service.hub.join(connection, message.get("map"), message.get("last_seq") or 0, request_id)
                 elif kind == "leave":
                     service.hub.leave(connection, message.get("map"))
-                elif kind == "push":
-                    service.hub.push(connection, message)
                 elif kind == "presence":
                     service.hub.report_presence(connection, message)
         except WebSocketDisconnect:
             pass
         finally:
             if connection is not None:
+                pushes.run()
                 waiting[address] += 1
                 service.hub.disconnect(connection)
                 sockets[connection.account_id].discard(connection.id)
-            outbox.put_nowait(None)
+            put(None)
             try:
                 await writer_task
             except Exception:   # noqa: BLE001 - the socket is gone

@@ -32,7 +32,8 @@ CLIENT_ID = re.compile(r"^[0-9a-f]{8,32}$")
 MAX_TEXT = 4000
 MAX_SHORT_TEXT = 100
 MAX_BATCH_OPS = 500
-MAX_MESSAGE_BYTES = 256 * 1024
+MAX_MESSAGE_BYTES = 256 * 1024                 # what a client may send
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024          # what a client takes: a full map is about 1 KB per entity
 MAX_ENTITIES_PER_MAP = 20_000
 SIGNATURE_GROUPS = tuple(GROUP_ORDER)   # the groups the scanner parser knows, ice included
 NAMING_SCHEMES = tuple(SCHEMES)           # the naming schemes the app has
@@ -418,15 +419,15 @@ def op_from_json(message: Any, client_id: str | None = None) -> Op:
     return Op(entity, key, dict(values), hlc, sender, placement, has_placement, full)
 
 
-def batch_from_json(ops: Any, client_id: str | None = None) -> list[Op]:
-    """Check the ops of a ``push`` and build them.
+def batch_from_json(ops: Any, client_id: str | None = None, maximum: int = MAX_BATCH_OPS) -> list[Op]:
+    """Check the ops of a ``push`` (or, with a higher ``maximum``, of a whole map) and build them.
 
     Raises:
         InvalidOp: If the list is empty, too long, or holds a bad op.
     """
     if not isinstance(ops, list) or not ops:
         raise InvalidOp("ops must be a non-empty list")
-    if len(ops) > MAX_BATCH_OPS:
+    if len(ops) > maximum:
         raise InvalidOp("too_large")
     return [op_from_json(op, client_id) for op in ops]
 

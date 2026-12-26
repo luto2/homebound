@@ -1,5 +1,7 @@
 """Map canvas: system nodes, connection edges, the scene that holds them and the zoomable view."""
 import math
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html import escape
 
@@ -10,7 +12,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsLineItem, QGraphicsObject
                                QGraphicsView, QStyle, QStyleOptionGraphicsItem, QWidget)
 
 from ..mapdb.store import (LIFETIME_CHIPS, LIFETIME_EXPIRED, LIFETIME_LABELS, LIFETIME_REMAINING,
-                           Connection)
+                           Connection, MapSystem, ZkillStats)
 from ..mapping.chain import connected_component, wormhole_adjacency
 from ..mapping.scan_status import ScanStatus, age_text, format_duration
 from ..mapping.tracker import GRID, expires_at, hole_size
@@ -91,15 +93,28 @@ def elide(text: str, text_font: QFont, width: float) -> str:
     return QFontMetricsF(text_font).elidedText(text, Qt.TextElideMode.ElideRight, width)
 
 
+@dataclass
+class NodeDetails:
+    """What the nodes show besides their own row, by system ID; gathered once for the whole map."""
+
+    characters: dict[int, list[tuple[int, str, int]]] = field(default_factory=dict)
+    zkill: dict[int, ZkillStats | None] = field(default_factory=dict)
+    unconfirmed: set[int] = field(default_factory=set)       # the ends of hand-drawn connections nobody has jumped
+    cut_off: dict[int, str] = field(default_factory=dict)
+    ship_chips: dict[int, str] = field(default_factory=dict)
+    timer_tabs: dict[int, str] = field(default_factory=dict)
+
+
 class SystemNode(QGraphicsObject):
     """One mapped system on the canvas: name, class badge, statics, owner, zKill and character markers."""
 
-    def __init__(self, state, system_id: int) -> None:
+    def __init__(self, state, system_id: int, load: bool = True) -> None:
         """Create the node and load its data.
 
         Args:
             state: The application state (universe, store, namer, settings).
             system_id: The system this node shows.
+            load: False if the caller shows the data itself (:meth:`show_details`).
 
         Raises:
             TypeError: If ``system_id`` is not an integer.
@@ -110,9 +125,9 @@ class SystemNode(QGraphicsObject):
         self.edges: list["ConnectionEdge"] = []
         self.hover = False
         self.system = None
-        self.mapped = None
+        self.mapped: MapSystem | None = None
         self.name = ""
-        self.zkill = None
+        self.zkill: ZkillStats | None = None
         self.characters: list[tuple[int, str, int]] = []
         self.unconfirmed = False
         self.scan_status = ScanStatus("fresh")
@@ -122,31 +137,59 @@ class SystemNode(QGraphicsObject):
         self.following = False                       # being moved as part of a block: don't snap on your own
         self.block_start: dict[SystemNode, QPointF] = {}   # while dragging: where each selected node started
         self._character_marker_start = 8.0   # where the character markers start on the top edge
+        self._shown: tuple | None = None     # everything the node shows, to tell whether a rebuild changes it
+        self._placed: tuple | None = None    # the stored position and where the node landed on the grid
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
                       | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setZValue(2)
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
-        self.refresh()
+        self.system = state.universe.by_id(system_id)
+        if load:
+            self.refresh()
 
     def refresh(self) -> None:
         """Reload everything the node shows from the state and repaint."""
-        state = self.state
-        self.system = state.universe.by_id(self.system_id)
-        self.mapped = state.store.system(self.system_id)
-        self.name = state.namer.label(self.system_id)
-        self.zkill = state.store.zkill_stats(self.system_id) if state.settings.zkill_enabled else None
-        self.characters = state.characters_in(self.system_id)
+        state, system_id = self.state, self.system_id
+        self._shown = None
+        self.show_details(state.store.system(system_id), NodeDetails(
+            characters={system_id: state.characters_in(system_id)},
+            zkill={system_id: state.store.zkill_stats(system_id)} if state.settings.zkill_enabled else {},
+            unconfirmed={system_id} if any(not connection.confirmed for connection
+                                           in state.store.connections_of_system(system_id)) else set(),
+            cut_off={system_id: state.cut_off_age(system_id)}, ship_chips={system_id: state.ship_chip(system_id)},
+            timer_tabs={system_id: state.timer_tab(system_id)}))
+
+    def show_details(self, mapped: MapSystem | None, details: NodeDetails) -> bool:
+        """Show a system's row and its details; nothing is repainted if the node shows them already.
+
+        Returns:
+            True if the node changed.
+        """
+        state, system_id = self.state, self.system_id
+        name = state.namer.label(system_id) if mapped is None else state.namer.label_of(mapped)
+        shown = (mapped, name, system_id == state.namer.home_id, details.zkill.get(system_id),
+                 details.characters.get(system_id, []), system_id in details.unconfirmed,
+                 details.cut_off.get(system_id, ""), details.ship_chips.get(system_id, ""),
+                 details.timer_tabs.get(system_id, ""),
+                 state.namer.scheme_label(system_id) if mapped is not None and mapped.custom_name else "")
+        if shown == self._shown:
+            return False
+        self._shown = shown
+        self.mapped, self.name = mapped, name
+        (self.zkill, self.characters, unconfirmed, self.cut_off, self.ship_chip, self.timer_tab) = shown[3:9]
         # added by hand and not seen yet, or attached to a hand-drawn connection nobody has jumped
-        self.unconfirmed = bool(self.mapped and (
-            not self.mapped.confirmed
-            or any(not connection.confirmed for connection in state.store.connections_of_system(self.system_id))))
-        self.scan_status = state.scan_status(self.system_id)
-        self.cut_off = state.cut_off_age(self.system_id)
-        self.ship_chip = state.ship_chip(self.system_id)
-        self.timer_tab = state.timer_tab(self.system_id)
+        self.unconfirmed = bool(mapped and (not mapped.confirmed or unconfirmed))
+        self.scan_status = state.scan_status(system_id)
         self.setToolTip(self._tooltip())
         self.update()
+        return True
+
+    def place(self, x: float, y: float) -> None:
+        """Move the node to its stored position (the grid may shift it), unless it is there."""
+        if self._placed != (x, y, self.x(), self.y()):
+            self.setPos(x, y)
+            self._placed = (x, y, self.x(), self.y())
 
     def refresh_scan_status(self) -> bool:
         """Recompute the rescan status, the cut-off age, the ⚔ chip and the ⏱ tab on the clock tick; repaint only if one changed.
@@ -163,6 +206,7 @@ class SystemNode(QGraphicsObject):
             self.scan_status = status
             return False
         self.scan_status, self.cut_off, self.ship_chip, self.timer_tab = status, cut_off, ship_chip, timer_tab
+        self._shown = None      # the next rebuild compares nothing against what it showed before this tick
         self.setToolTip(self._tooltip())
         self.update()
         return True
@@ -426,8 +470,10 @@ class SystemNode(QGraphicsObject):
 
     # ------------------------------------------------------------ interaction
     def hoverEnterEvent(self, event) -> None:
-        """Highlight the node."""
+        """Highlight the node and refresh the tooltip (its ages move on, and Settings can change the threshold)."""
         self.hover = True
+        self.scan_status = self.state.scan_status(self.system_id)
+        self.setToolTip(self._tooltip())
         self.update()
 
     def hoverLeaveEvent(self, event) -> None:
@@ -542,6 +588,12 @@ class ConnectionEdge(QGraphicsItem):
         self.is_gate = False
         self.adjust()
 
+    def detach(self) -> None:
+        """Let go of both nodes (the edge leaves the scene)."""
+        for node in (self.node_a, self.node_b):
+            if self in node.edges:
+                node.edges.remove(self)
+
     def refresh(self, connection: Connection) -> None:
         """Show an updated connection and repaint."""
         require_type(connection, Connection, "connection")
@@ -598,15 +650,16 @@ class ConnectionEdge(QGraphicsItem):
             path = QPainterPath(start)
             path.cubicTo(control_a, control_b, end)
         self.path = path
+        self._chip_list = self._chips()
+        self._plate = self._plate_rect()
+        rect = path.boundingRect() if self.is_gate else path.boundingRect().united(self._plate)
+        self._bounds = rect.adjusted(-8, -8, 8, 8)
         self.line = QLineF(start, end)
         self.setToolTip(self._tooltip())
 
     def boundingRect(self) -> QRectF:
         """Return the line and its label plate (none on a gate) with a margin."""
-        rect = self.path.boundingRect()
-        if not self.is_gate:
-            rect = rect.united(self._plate_rect())
-        return rect.adjusted(-8, -8, 8, 8)
+        return self._bounds
 
     def shape(self) -> QPainterPath:
         """Return a 12 px wide stroke around the curve plus the label plate, used for hit testing."""
@@ -614,7 +667,7 @@ class ConnectionEdge(QGraphicsItem):
         stroker.setWidth(12)
         outline = stroker.createStroke(self.path)
         if not self.is_gate:
-            outline.addRect(self._plate_rect())
+            outline.addRect(self._plate)
         return outline
 
     def _chips(self) -> list[tuple[str, QColor]]:
@@ -638,7 +691,7 @@ class ConnectionEdge(QGraphicsItem):
         label_metrics = QFontMetricsF(font("edge-label"))
         chip_metrics = QFontMetricsF(font("edge-label", 9))
         width = label_metrics.horizontalAdvance(self.connection.wormhole_type or "?") + 10
-        width += sum(chip_metrics.horizontalAdvance(text) + 6 + 3 for text, _ in self._chips())
+        width += sum(chip_metrics.horizontalAdvance(text) + 6 + 3 for text, _ in self._chip_list)
         middle = self.path.pointAtPercent(0.5)
         return QRectF(middle.x() - width / 2, middle.y() - 9, width, 18)
 
@@ -678,10 +731,10 @@ class ConnectionEdge(QGraphicsItem):
             painter: The painter to draw with.
             show_type: Whether the zoom is high enough to show the plate when there are no chips.
         """
-        chips = self._chips()
+        chips = self._chip_list
         if not show_type and not chips:
             return
-        plate = self._plate_rect()
+        plate = self._plate
         painter.setPen(QPen(color("accent") if self.hover else color("line-1"), 1))
         painter.setBrush(color("edge-label-bg"))
         painter.drawRoundedRect(plate, 3, 3)
@@ -732,7 +785,7 @@ class MapScene(QGraphicsScene):
         self._link_click = False                    # started from the menu: finish on the next click
         state.mapChanged.connect(self.rebuild)
         state.systemUpdated.connect(self.refresh_system)
-        state.charactersChanged.connect(self.refresh_all)
+        state.charactersChanged.connect(self.refresh_characters)
         state.settingsChanged.connect(self.refresh_scan_status)
         state.scanAgeTick.connect(self.refresh_scan_status)
         state.selectionChanged.connect(self._select)
@@ -740,30 +793,45 @@ class MapScene(QGraphicsScene):
         self.rebuild()
 
     def rebuild(self) -> None:
-        """Sync nodes and edges with the store: drop removed systems, add new ones, redraw every connection."""
+        """Sync nodes and edges with the store; only what differs from what is shown is touched and repainted."""
         state = self.state
         systems = {system.id: system for system in state.store.systems()}
-        for system_id in list(self.nodes):
-            if system_id not in systems:
-                self.removeItem(self.nodes.pop(system_id))
-        for connection_id in list(self.edges):
-            self.removeItem(self.edges.pop(connection_id))
-        for shown in self.nodes.values():
-            shown.edges.clear()
+        connections = {connection.id: connection for connection in state.store.connections()
+                       if connection.system_a in systems and connection.system_b in systems}
+        for connection_id, edge in list(self.edges.items()):
+            connection = connections.get(connection_id)
+            if connection is None or (connection.system_a, connection.system_b) != (
+                    edge.connection.system_a, edge.connection.system_b):
+                edge.detach()
+                self.removeItem(self.edges.pop(connection_id))
+        for system_id in [system_id for system_id in self.nodes if system_id not in systems]:
+            self.removeItem(self.nodes.pop(system_id))
+        details = self._details(connections.values())
         for system_id, mapped in systems.items():
             node = self.nodes.get(system_id)
             if node is None:
-                node = self.nodes[system_id] = SystemNode(state, system_id)
+                node = self.nodes[system_id] = SystemNode(state, system_id, load=False)
                 self.addItem(node)
-            node.setPos(mapped.x, mapped.y)
-            node.refresh()
-        for connection in state.store.connections():
-            if connection.system_a in self.nodes and connection.system_b in self.nodes:
-                edge = self.edges[connection.id] = ConnectionEdge(
+            node.place(mapped.x, mapped.y)
+            node.show_details(mapped, details)
+        for connection_id, connection in connections.items():
+            drawn_edge = self.edges.get(connection_id)
+            if drawn_edge is None:
+                drawn_edge = self.edges[connection_id] = ConnectionEdge(
                     state, connection, self.nodes[connection.system_a], self.nodes[connection.system_b])
-                edge.refresh(connection)
-                self.addItem(edge)
+                self.addItem(drawn_edge)
+            elif connection != drawn_edge.connection:
+                drawn_edge.refresh(connection)
         self._select(state.selected)
+
+    def _details(self, connections: Iterable[Connection]) -> NodeDetails:
+        """Gather what every node shows besides its row, with one read for each kind."""
+        state = self.state
+        unconfirmed = {end for connection in connections if not connection.confirmed
+                       for end in (connection.system_a, connection.system_b)}
+        return NodeDetails(state.characters_by_system(),
+                           state.store.all_zkill_stats() if state.settings.zkill_enabled else {},
+                           unconfirmed, state.cut_off_ages(), state.ship_chips(), state.timer_tabs())
 
     def refresh_system(self, system_id: int) -> None:
         """Refresh one node and the connections attached to it."""
@@ -777,9 +845,21 @@ class MapScene(QGraphicsScene):
                 edge.refresh(connection)
 
     def refresh_all(self) -> None:
-        """Refresh every node (e.g. after characters moved)."""
+        """Refresh and repaint every node."""
         for node in self.nodes.values():
             node.refresh()
+
+    def refresh_characters(self) -> int:
+        """Refresh the nodes that characters came to or left, or whose characters changed.
+
+        Returns:
+            The number of nodes refreshed.
+        """
+        here = self.state.characters_by_system()
+        changed = [node for system_id, node in self.nodes.items() if node.characters != here.get(system_id, [])]
+        for node in changed:
+            node.refresh()
+        return len(changed)
 
     def refresh_scan_status(self) -> int:
         """Recompute every node's rescan status (clock tick, new threshold); only changed nodes repaint.

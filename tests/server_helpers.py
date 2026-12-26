@@ -1,6 +1,11 @@
 """An in-process sync server with fake EVE, and helpers to log in and talk to it (plan §18)."""
+import socket
+import threading
+import time
+from contextlib import contextmanager
 from urllib.parse import parse_qs, urlparse
 
+import uvicorn
 from starlette.testclient import TestClient
 
 from conftest import HOME, UNIVERSE
@@ -144,3 +149,27 @@ def system_op(system_id: int, ms: int, client: str, parent=None, hole=None, full
     elif parent is not None or hole is not None:
         op["placement"] = {"parent_id": parent, "hole_index": hole}
     return op
+
+
+def free_port() -> int:
+    """Return a free TCP port on localhost."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@contextmanager
+def run_app(app, port: int, **options):
+    """Serve an app with a real uvicorn server in a thread while the block runs."""
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", **options))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    until = time.monotonic() + 5
+    while not server.started and time.monotonic() < until:
+        time.sleep(0.01)
+    assert server.started
+    try:
+        yield
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)

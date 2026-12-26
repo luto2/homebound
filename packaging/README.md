@@ -2,7 +2,7 @@
 
 - **Audience:** anyone building or changing the packages.
 - **Scope:** how the PyInstaller folder build works and which code depends on being packaged. The Linux and Windows specifics are in the READMEs of their folders; agent rules are in [`CLAUDE.md`](CLAUDE.md).
-- **Kept current:** checked against `cb566b0` (2026-11-15). Update it when `homebound.spec`, the entry point or the packaged-path code change.
+- **Kept current:** checked against `be757e9` (2026-12-26). Update it when `homebound.spec`, the entry point or the packaged-path code change.
 
 How Homebound is built into the packages it ships as. The platform folders are described in
 `linux/README.md` and `windows/README.md`, the app icons in `icons/README.md`.

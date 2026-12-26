@@ -177,6 +177,7 @@ class Tracker:
         self.store, self.universe, self.namer = store, universe, namer
         self.auto_when_certain = bool(auto_when_certain)
         self.renumber_after_return = bool(renumber_after_return)
+        self._marks_kept: tuple[tuple, dict[int, str]] | None = None   # what _cut_off_marks found, and for which map state
         self.private_watched: set[int] = set()           # this user's own watch list (the map's is in the store)
         self.watch_store()
 
@@ -834,12 +835,18 @@ class Tracker:
         every member sees it and runs the same countdown. A mark whose piece reaches home again has
         lapsed; it stays in the column until :meth:`_clear_lapsed_marks` takes it out.
         """
-        marked = {system.id: system.cut_off_at for system in self.store.systems() if system.cut_off_at}
         home_id = self.namer.home_id
-        if not marked or home_id is None:
-            return {}
-        reachable = connected_component(wormhole_adjacency(self.store), home_id)
-        return {system_id: since for system_id, since in marked.items() if system_id not in reachable}
+        state = (self.store, self.store.version, home_id)
+        if self._marks_kept is not None and self._marks_kept[0] == state:
+            return dict(self._marks_kept[1])
+        marks = {system.id: system.cut_off_at for system in self.store.systems() if system.cut_off_at}
+        if not marks or home_id is None:
+            marks = {}
+        else:
+            reachable = connected_component(wormhole_adjacency(self.store), home_id)
+            marks = {system_id: since for system_id, since in marks.items() if system_id not in reachable}
+        self._marks_kept = (state, marks)
+        return dict(marks)
 
     def _clear_lapsed_marks(self) -> int:
         """Take out the marks whose piece reaches home again (or that hold without a home).
@@ -865,6 +872,10 @@ class Tracker:
         require_integer(system_id, "system_id", minimum=1)
         since = self._cut_off_marks().get(system_id)
         return datetime.fromisoformat(since) if since else None
+
+    def cut_off_times(self) -> dict[int, datetime]:
+        """Return :meth:`cut_off_since` of every system that holds a mark."""
+        return {system_id: datetime.fromisoformat(since) for system_id, since in self._cut_off_marks().items()}
 
     def _expire_cut_off_pieces(self, now: datetime, occupied: Collection[int] = ()) -> int:
         """Remove cut-off pieces nobody has been in for :data:`CUT_OFF_GRACE` (pinned systems stay).

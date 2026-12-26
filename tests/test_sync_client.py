@@ -71,15 +71,15 @@ class Install:
         self.context.__exit__(None, None, None)
         self.engine.disconnected()
 
-    def pump(self, wait: float = 0.06) -> int:
-        """Handle everything that arrives until it has been quiet for ``wait`` seconds."""
+    def pump(self) -> int:
+        """Handle everything the server sends up to its answer to a ping: that comes after all it had to say before."""
         handled = 0
+        if self.socket is None:
+            return handled
+        self._send({"t": "ping", "id": "pump"})
         while True:
-            try:
-                message = self.inbox.get(timeout=wait)
-            except queue.Empty:
-                return handled
-            if message is None:
+            message = self.inbox.get(timeout=10)
+            if message is None or message.get("t") == "pong" and message.get("re") == "pump":
                 return handled
             self.engine.handle(message)
             handled += 1
@@ -87,8 +87,10 @@ class Install:
 
 def pump_all(*installs: Install) -> None:
     """Let every install handle its messages until all are quiet."""
-    for _ in range(4):
-        if not sum(install.pump() for install in installs):
+    quiet = 0      # twice: what one install's messages made the server send another may come after its pong
+    for _ in range(8):
+        quiet = 0 if sum(install.pump() for install in installs) else quiet + 1
+        if quiet == 2:
             return
 
 

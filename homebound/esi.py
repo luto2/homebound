@@ -7,16 +7,20 @@ GET https://esi.evetech.net/latest/characters/<id>/ for each. ESI only knows Tra
 server: the real character answers with its name, a test server copy with 404 (or with the name of an
 unrelated Tranquility character that happens to have that ID). Nothing is asked while no name is shared.
 """
+from __future__ import annotations
+
 import queue
 import threading
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
-
-import httpx
+from typing import TYPE_CHECKING
 
 from .http import BackgroundFetcher, make_client
 from .validation import require_integer, require_text, require_type
+
+if TYPE_CHECKING:
+    import httpx
 
 CHARACTER_URL = "https://esi.evetech.net/latest/characters/{}/?datasource=tranquility"
 REQUEST_INTERVAL = 0.5             # seconds between requests
@@ -46,6 +50,7 @@ def tranquility_name(client: httpx.Client, character_id: int) -> str | None:
         Unanswered: If ESI couldn't be asked or gave an answer that is neither a character nor a 404.
     """
     require_integer(character_id, "character_id", minimum=1)
+    import httpx                       # on first use: it takes long to load
     try:
         response = client.get(CHARACTER_URL.format(character_id))
     except httpx.HTTPError as error:

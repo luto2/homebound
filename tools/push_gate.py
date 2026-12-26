@@ -3,7 +3,7 @@
 
 Runs for one commit, in a throwaway worktree, so uncommitted changes never affect the result:
 
-1. Local CI replica: the doc check, build the static data, then ``pytest -q`` on Python 3.14 and 3.12, and ``mypy``
+1. Local CI replica: the doc check, build the static data, then ``pytest -q -n 8`` on Python 3.14 and 3.12, and ``mypy``
    (as ``test.yml``). Like CI it runs only what the diff needs (``tools/ci_scope.py``): docs only runs the doc check,
    a server-only change runs only the server tests (and mypy). If mypy fails, ``claude -p --model haiku`` fixes the
    errors in its own checkout; a fix that passes mypy is committed and the pushed branch fast-forwarded onto it,
@@ -120,7 +120,8 @@ def local_tests(worktree: Path, files: list[str]) -> tuple[bool, str]:
         steps = [["uv", "sync", "--python", python]]
         if i == 0:
             steps.append(["uv", "run", "--python", python, "python", "-m", "homebound.universe.build_static"])
-        steps.append(["uv", "run", "--python", python, "pytest", "-q", "-p", "no:cacheprovider", *tests])
+        steps.append(["uv", "run", "--python", python, "pytest", "-q", "-n", "8", "--dist", "loadfile", "--no-loadscope-reorder",
+                      "-p", "no:cacheprovider", *tests])
         for cmd in steps:
             say(f"local: {' '.join(cmd)}")
             ok, out = run(cmd, worktree, venv)

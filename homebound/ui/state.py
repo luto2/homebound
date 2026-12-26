@@ -19,7 +19,7 @@ from ..mapping.scan_status import ScanStatus, age_text, format_duration, scan_st
 from ..mapping.tracker import AutoNamed, MapChanged, Moved, NamingRequest, NotMapped, Tracker, UnknownJump
 from ..mapping.watch import (MAX_WATCHED, WatchAlerts, WatchHit, check as check_watched, distance as watch_distance,
                              map_watch_list, set_map_watch_list)
-from ..mapping.structures import TIMER_LABELS, fresh_ships, timer_left, timer_tab_label, timers_to_warn
+from ..mapping.structures import TIMER_LABELS, ship_chip_label, timer_left, timer_tab_label, timers_to_warn
 from ..settings import Settings
 from ..universe.db import Universe
 from ..validation import require_choice, require_integer, require_type
@@ -375,7 +375,7 @@ class AppState(QObject):
         self.zkill.stop()
         self.eve_scout.stop()
         self.duplicate_checker.stop()
-        self.watcher.timer.stop()
+        self.watcher.stop()
         if self._expiry_timer:
             self._expiry_timer.stop()
         if self._scan_age_timer:
@@ -589,13 +589,31 @@ class AppState(QObject):
         since = self.tracker.cut_off_since(system_id) if system_id > 0 else None
         return format_duration(datetime.now(timezone.utc) - since) if since else ""
 
+    def cut_off_ages(self) -> dict[int, str]:
+        """Return :meth:`cut_off_age` of every system that holds a mark."""
+        now = datetime.now(timezone.utc)
+        return {system_id: format_duration(now - since) for system_id, since in self.tracker.cut_off_times().items()}
+
+    def ship_chips(self, now: datetime | None = None) -> dict[int, str]:
+        """Return :meth:`ship_chip` of every system on the map that has one."""
+        now = now or datetime.now(timezone.utc)
+        return {system_id: chip for system_id, ships in self.store.all_ships().items()
+                if (chip := ship_chip_label(ships, now)) and self.store.has_system(system_id)}
+
+    def timer_tabs(self, now: datetime | None = None) -> dict[int, str]:
+        """Return :meth:`timer_tab` of every system that has one."""
+        now = now or datetime.now(timezone.utc)
+        structures: dict[int, list] = {}
+        for structure in self.store.structures():
+            structures.setdefault(structure.system_id, []).append(structure)
+        return {system_id: tab for system_id, here in structures.items() if (tab := timer_tab_label(here, now))}
+
     def ship_chip(self, system_id: int, now: datetime | None = None) -> str:
         """Return the node's ``⚔ 3`` chip while the system has ships seen in the last 5 minutes, else ""."""
         require_integer(system_id, "system_id")
         if not self.store.has_system(system_id):
             return ""
-        count = fresh_ships(self.store.ships(system_id), now or datetime.now(timezone.utc))
-        return f"⚔ {count}" if count else ""
+        return ship_chip_label(self.store.ships(system_id), now or datetime.now(timezone.utc))
 
     def timer_tab(self, system_id: int, now: datetime | None = None) -> str:
         """Return the node's ``⏱ 4h`` tab while a structure timer of the system ends within 24 h, else ""."""
@@ -1044,14 +1062,20 @@ class AppState(QObject):
 
         On a cloud map, other members' shared characters are included; an AFK or log-only (recent) one is marked.
         """
-        here = [(character_id, name, slot) for character_id, name, location, presence, slot in self.character_rows()
-                if location == system_id and presence != "offline"]
-        mine = {character_id for character_id, *_ in here}
+        return self.characters_by_system().get(system_id, [])
+
+    def characters_by_system(self) -> dict[int, list[tuple[int, str, int]]]:
+        """Return :meth:`characters_in` of every system that has characters in it."""
+        here: dict[int, list[tuple[int, str, int]]] = {}
+        for character_id, name, location, presence, slot in self.character_rows():
+            if location is not None and presence != "offline":
+                here.setdefault(location, []).append((character_id, name, slot))
         for character_id, entry in self.remote_presence.items():
-            if entry.get("system_id") == system_id and character_id not in mine:
+            system_id = entry.get("system_id")
+            if system_id and all(character_id != other for other, *_ in here.get(system_id, ())):
                 name = entry.get("name") or str(character_id)
                 mark = " (AFK)" if entry.get("afk") else " (recent)" if entry.get("state") == "recent" else ""
-                here.append((character_id, name + mark, self.settings.slot_for(character_id)))
+                here.setdefault(system_id, []).append((character_id, name + mark, self.settings.slot_for(character_id)))
         return here
 
     def character_by_name(self, name: str) -> int | None:

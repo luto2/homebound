@@ -29,6 +29,8 @@ datas = [
 excludes = ["tkinter", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtOpenGL",
             "PySide6.QtPdf", "PySide6.QtWebEngineCore",
             # the sync server and its web stack stay out of the client (cloud-sync-plan §18)
+            # httpx's command line tool; httpx does without it if they are missing
+            "click", "pygments", "rich",
             "homebound_server", "starlette", "uvicorn", "uvloop", "watchfiles"]
 if WINDOWS:
     excludes.append("PySide6.QtDBus")
@@ -45,7 +47,13 @@ analysis = Analysis(
 # ICU (about half the folder); Homebound draws its own style, so it doesn't need it.
 UNUSED_PLUGINS = ("platformthemes/libqgtk3.so", "platforms/libqeglfs.so", "platforms/libqlinuxfb.so",
                   "platforms/libqminimalegl.so", "platforms/libqvnc.so", "platforms/libqvkkhrdisplay.so",
-                  "egldeviceintegrations/")
+                  "egldeviceintegrations/", "libQt6EglFS",
+                  # input straight from the kernel, only for a screen without a desktop
+                  "plugins/generic/",
+                  # QtNetwork is only used for the local socket that finds a running Homebound
+                  "plugins/networkinformation/", "plugins/tls/",
+                  # Homebound's own pictures are PNG (built into Qt) and SVG
+                  *(f"imageformats/libq{name}.so" for name in ("gif", "icns", "jpeg", "tga", "tiff", "wbmp", "webp")))
 
 
 def without_unused_plugins(binaries):
@@ -70,6 +78,8 @@ def without_unused_plugins(binaries):
 
 if not WINDOWS:
     analysis.binaries = without_unused_plugins(analysis.binaries)
+# Homebound is English only and loads no QTranslator
+analysis.datas = [entry for entry in analysis.datas if "/translations/" not in entry[0].replace("\\", "/")]
 
 pyz = PYZ(analysis.pure)
 exe = EXE(

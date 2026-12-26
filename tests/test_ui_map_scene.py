@@ -846,8 +846,8 @@ class TestMapScene:
         assert scene.edges[connection.id].connection.wormhole_type == "H296"
 
     def test_refresh_all_on_characters_changed(self, state, scene) -> None:
-        """charactersChanged refreshes every node, so character markers move to the right system."""
-        state.characters_in = lambda system_id: [(1, "Pilot", 1)] if system_id == state.k_space.id else []
+        """charactersChanged refreshes the nodes concerned, so character markers move to the right system."""
+        state.characters_by_system = lambda: {state.k_space.id: [(1, "Pilot", 1)]}
         state.charactersChanged.emit()
         assert scene.nodes[state.k_space.id].characters and not scene.nodes[HOME.id].characters
 

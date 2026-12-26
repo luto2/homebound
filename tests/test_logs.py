@@ -1,4 +1,5 @@
 """Local log parsing, tailing, the Qt watcher and the replay tool (synthetic logs only)."""
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -6,6 +7,7 @@ import pytest
 
 from conftest import HOME, UNIVERSE, write_log
 from homebound.logs import replay
+from homebound.logs import watcher as watcher_module
 from homebound.logs.parser import (SYSTEM_SENDERS, LogFile, decode_log_bytes, parse_header, parse_log_file,
                                    parse_log_text, parse_system_change, parse_timestamp, unlisted_system_sender)
 from homebound.logs.watcher import RECENT_WINDOW, LogScanner, LogWatcher
@@ -265,6 +267,55 @@ def test_watcher_emits_signals(tmp_path, qt_application) -> None:
     watcher.timer.stop()
     with pytest.raises(ValueError):
         LogWatcher(str(tmp_path), interval_ms=0)
+
+
+def test_the_folder_is_listed_again_only_when_it_may_have_changed(tmp_path, monkeypatch) -> None:
+    """A folder whose time stands still is listed once per RELIST_SECONDS; a changed one at once."""
+    old = 1_700_000_000
+    body = HEADER + line("2026.10.28 16:51:53", "Channel changed to Local : Jita")
+    write_log(tmp_path / "Local_20261028_165148_7.txt", body)
+    os.utime(tmp_path, (old, old))
+    scanner, listed = LogScanner(tmp_path), []
+    real = scanner.newest_files
+    monkeypatch.setattr(scanner, "newest_files", lambda: listed.append(1) or real())
+    scanner.poll()
+    scanner.poll()
+    assert len(listed) == 1
+    write_log(tmp_path / "Local_20261028_165148_8.txt", body)
+    os.utime(tmp_path, (old, old))                  # a file system that doesn't tell
+    scanner.poll()
+    assert len(listed) == 1 and set(scanner.characters) == {7}
+    monkeypatch.setattr(watcher_module, "RELIST_SECONDS", 0.0)
+    scanner.poll()
+    assert len(listed) == 2 and set(scanner.characters) == {7, 8}
+    monkeypatch.setattr(watcher_module, "RELIST_SECONDS", 3600.0)
+    write_log(tmp_path / "Local_20261028_165148_9.txt", body)
+    os.utime(tmp_path, (old + 60, old + 60))
+    scanner.poll()
+    assert len(listed) == 3 and set(scanner.characters) == {7, 8, 9}
+    scanner.ignore({9})
+    scanner.poll()
+    assert len(listed) == 4 and set(scanner.characters) == {7, 8}
+
+
+def test_an_impossible_date_in_a_name_is_passed_over(tmp_path) -> None:
+    """The newest log with a real date counts."""
+    for stamp in ("20261028_165148", "20261028_175148", "20269999_999999"):
+        write_log(tmp_path / f"Local_{stamp}_7.txt", HEADER)
+    assert LogScanner(tmp_path).newest_files()[7].path.name == "Local_20261028_175148_7.txt"
+
+
+def test_the_status_line_is_sent_when_it_changes_and_on_start(tmp_path, qt_application) -> None:
+    """Not with every poll."""
+    write_log(tmp_path / "Local_20261028_165148_7.txt", HEADER)
+    watcher, statuses = LogWatcher(str(tmp_path), interval_ms=60000), []
+    watcher.statusChanged.connect(lambda level, text: statuses.append(text))
+    watcher.poll()
+    watcher.poll()
+    assert len(statuses) == 1
+    watcher.start()
+    watcher.stop()
+    assert len(statuses) == 2 and statuses[0] == statuses[1]
 
 
 def test_watcher_warns_once_about_an_unlisted_system_sender(tmp_path, caplog) -> None:

@@ -4,7 +4,7 @@ from typing import NoReturn
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QCloseEvent, QHelpEvent, QMouseEvent
+from PySide6.QtGui import QCloseEvent, QFocusEvent, QHelpEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QStyleOptionViewItem, QSystemTrayIcon
 
 from conftest import HOME, SCAN, UNIVERSE, pick_system
@@ -508,6 +508,24 @@ def test_find_selects_and_centres(window) -> None:
     completer = window.find_field.completer()
     completer.activated.emit(child.name)
     assert window.state.selected == child.id
+
+
+def test_the_find_field_offers_what_is_on_the_map_now(window) -> None:
+    """Its names are brought up to date when it gets the focus, and while it has it on every map change."""
+    def offered(system) -> bool:
+        return system.name in window.find_names.stringList()
+    window.find_field.clearFocus()
+    first = add_child(window)
+    assert not offered(first)                       # nobody is looking
+    QApplication.sendEvent(window.find_field, QFocusEvent(QEvent.Type.FocusIn))
+    assert offered(first)
+    window.show()
+    window.activateWindow()
+    window.find_field.setFocus()
+    assert window.find_field.hasFocus()
+    window.state.store.remove_system(first.id)
+    window.state.mapChanged.emit()
+    assert not offered(first)
 
 
 def test_fit_chain_returns_rectangle(window) -> None:

@@ -15,7 +15,7 @@ from websockets.exceptions import WebSocketException
 from websockets.sync.client import ClientConnection, connect
 
 from ..http import ssl_context
-from .protocol import MAX_MESSAGE_BYTES
+from .protocol import MAX_SNAPSHOT_BYTES
 
 log = logging.getLogger("homebound.sync")
 BACKOFF_START, BACKOFF_MAX, BACKOFF_RESET = 1.0, 60.0, 60.0
@@ -99,7 +99,7 @@ class SocketWorker:
             started = time.monotonic()
             try:
                 options: dict[str, Any] = {"ssl": ssl_context()} if self.url.startswith("wss://") else {}
-                with connect(self.url, max_size=MAX_MESSAGE_BYTES * 4, open_timeout=15, close_timeout=2,
+                with connect(self.url, max_size=MAX_SNAPSHOT_BYTES, open_timeout=15, close_timeout=2,
                              **options) as connection:
                     with self.lock:
                         self.connection = connection

@@ -153,8 +153,8 @@ class Billing:
                 if now > start:
                     balance = max(0.0, balance - daily * (now - start).total_seconds() / 86400)
                 paid_until = iso(runs_out if runs_out <= now else max(now, start) + timedelta(days=balance / daily))
-        self.db.execute("UPDATE billing SET balance_isk=?, billed_until=?, paid_until=? WHERE payer_id=?",
-                        (balance, iso(max(now, parse_iso(row["billed_until"]) or now)), paid_until, payer_id))
+        self.db.execute_quietly("UPDATE billing SET balance_isk=?, billed_until=?, paid_until=? WHERE payer_id=?",
+                                (balance, iso(max(now, parse_iso(row["billed_until"]) or now)), paid_until, payer_id))
 
     def credit(self, payer_id: int, amount: float, journal_id: int | None = None, char_id: int | None = None,
                corp_id: int | None = None, ref_type: str = "manual", note: str = "") -> None:
@@ -303,10 +303,12 @@ class Billing:
         paid_until, trial_until = parse_iso(row["paid_until"]), parse_iso(row["trial_until"])
         if row["comp"] or not self.maps.maps_of_payer(payer_id) or self.total(payer_id)[0] == 0:
             state = "active"                             # nothing to pay: comp, no maps, or only free maps
-            self.db.execute("UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
+            self.db.execute_quietly(
+                "UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
         elif paid_until and paid_until > now:
             state = "trial" if trial_until and trial_until > now and row["balance_isk"] <= 0 else "active"
-            self.db.execute("UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
+            self.db.execute_quietly(
+                "UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
         else:
             lapsed_at = parse_iso(row["lapsed_at"])
             if lapsed_at is None:
@@ -328,7 +330,7 @@ class Billing:
                 state = "warning"
             else:
                 state = "read_only"
-        self.db.execute("UPDATE billing SET state=? WHERE payer_id=?", (state, payer_id))
+        self.db.execute_quietly("UPDATE billing SET state=? WHERE payer_id=?", (state, payer_id))
         if state != old and self.events is not None:
             self.events.billing_state(payer_id, old, state)
         return state
