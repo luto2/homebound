@@ -203,7 +203,7 @@ class Maps:
         for role in ROLES[:ROLES.index(above)] if above else ROLES:
             self.db.execute("DELETE FROM invites WHERE map_id=? AND role=?", (map_id, role))
 
-    def accept_invite(self, code: str, account_id: int, make_room: Callable[[str], object] | None = None) -> dict:
+    def accept_invite(self, code: str, account_id: int, before_a_new_seat: Callable[[str], object] | None = None) -> dict:
         """Join a map with an invite code.
 
         A member who accepts another invite keeps the higher of the two roles.
@@ -211,7 +211,7 @@ class Maps:
         Args:
             code: The invite code.
             account_id: Who joins.
-            make_room: Called with the map ID before a new seat is added (corp maps free a self-joined seat).
+            before_a_new_seat: Called with the map ID before one is added; it may refuse with an error.
 
         Returns:
             ``{"map_id", "role", "name"}``.
@@ -228,8 +228,8 @@ class Maps:
                 raise MapError("map_deleted", "This map no longer exists.")
             current = self.role(invite["map_id"], account_id)
             if current is None:
-                if make_room:
-                    make_room(invite["map_id"])
+                if before_a_new_seat:
+                    before_a_new_seat(invite["map_id"])
                 self.db.execute("INSERT INTO members (map_id, account_id, role, joined_at) VALUES (?,?,?,?)",
                                 (invite["map_id"], account_id, invite["role"], iso(utc_now())))
                 role = invite["role"]

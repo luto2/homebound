@@ -146,7 +146,8 @@ class Corps:
                     # who joined by the corp switch and only got the map because its owner left is a viewer again
                     self.db.execute("UPDATE members SET role=CASE WHEN via_corp THEN 'viewer' ELSE 'manager' END "
                                     "WHERE map_id=? AND account_id=?", (map_id, owner))
-                    self.maps.end_invites(map_id, above="editor")      # only an owner may make managers
+                    # they know the codes: a viewer may invite nobody, and only an owner may make managers
+                    self.maps.end_invites(map_id, above="viewer" if self.maps.role(map_id, owner) == "viewer" else "editor")
                 if ceo_account is not None:
                     if self.maps.role(map_id, ceo_account) is None:
                         self.db.execute("INSERT INTO members (map_id, account_id, role, joined_at) VALUES (?,?,?,?)",

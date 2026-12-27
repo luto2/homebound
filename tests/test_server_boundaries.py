@@ -171,6 +171,19 @@ def test_a_new_ceo_ends_the_old_ones_invites_for_managers() -> None:
         role: codes[role] for role in ("editor", "viewer")}
 
 
+def test_a_former_ceo_who_is_a_viewer_again_leaves_no_invites() -> None:
+    """A viewer may invite nobody, so the invites for editors end too."""
+    harness = Harness()
+    map_id, ceo, viewer = corp_map(harness)
+    assert harness.api("POST", "/api/account/delete", ceo, json={"confirm": "DELETE"}).status_code == 200
+    for role in ("editor", "viewer"):
+        invite(harness, map_id, viewer, role)
+    harness.login(91000001, "Ceo")
+    harness.service.poll_affiliations()
+    assert harness.service.maps.role(map_id, account(harness, viewer)) == "viewer"
+    assert [each["role"] for each in harness.service.maps.invites(map_id)] == ["viewer"]
+
+
 def corp_map(harness: Harness) -> tuple[str, str, str]:
     """Return a corp map that a member joined by the switch: (map, the CEO's token, the member's token)."""
     harness.eve.corps |= {91000001: 98000001, 91000002: 98000001}

@@ -278,12 +278,15 @@ class Service:
             check_batch(MapState(), parsed, self.hub.system_exists)
         except BatchRejected as error:
             raise MapError("invalid", error.detail) from error
-        map_id = self.maps.create(account_id, name, self._home_id(home) if home else None, payer_id, account["map_limit"])
-        if how == "trial":
-            self.billing.start_trial(account_id, payer_id)
-        seq = 0
+        seq, map_id = 0, ""
         try:
             with self.db.transaction():            # all of it or nothing
+                if corp and char_id is not None:
+                    self.corps.require_ceo(account_id, char_id)        # a job may have seen a new CEO meanwhile
+                map_id = self.maps.create(account_id, name, self._home_id(home) if home else None, payer_id,
+                                          account["map_limit"])
+                if how == "trial":
+                    self.billing.start_trial(account_id, payer_id)
                 for start in range(0, len(parsed), MAX_BATCH_OPS):
                     seq, _ = self.hub.apply(map_id, parsed[start:start + MAX_BATCH_OPS], "upload-" + uuid.uuid4().hex,
                                             account_id)
@@ -343,11 +346,11 @@ class Service:
 
     def accept_invite(self, code: str, account_id: int) -> dict:
         """Join a map with an invite; corp maps make room, trials stay at 3 seats."""
-        invite = self.db.one("SELECT map_id FROM invites WHERE code=?", ((code or "").strip().upper(),))
-        if invite and self.maps.role(invite["map_id"], account_id) is None:
-            self.access.require_allowed(invite["map_id"], account_id)
-            self.billing.check_new_seat(invite["map_id"])
-        return self.maps.accept_invite(code, account_id, make_room=self.corps.make_room)
+        def before_a_new_seat(map_id: str) -> None:        # in the transaction that adds it
+            self.access.require_allowed(map_id, account_id)
+            self.billing.check_new_seat(map_id)
+            self.corps.make_room(map_id)
+        return self.maps.accept_invite(code, account_id, before_a_new_seat)
 
     # ------------------------------------------------------------ jobs
     def prune(self, now: datetime | None = None) -> int:
