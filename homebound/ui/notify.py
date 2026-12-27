@@ -5,6 +5,7 @@ the attention icon (a "!") in place of ours. So we call org.freedesktop.Notifica
 gdbus (it reads the method signature from introspection) and only fall back to showMessage without it.
 """
 import shutil
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QStandardPaths
@@ -40,7 +41,7 @@ def notification_arguments(text: str, icon: str, timeout_ms: int) -> list[str]:
             "--object-path", "/org/freedesktop/Notifications",
             "--method", "org.freedesktop.Notifications.Notify",
             gvariant_string("Homebound"), "0", gvariant_string(icon), gvariant_string("Homebound"),
-            gvariant_string(text), "[]", "{}", str(timeout_ms)]
+            gvariant_string(escape(text, quote=False)), "[]", "{}", str(timeout_ms)]
 
 
 def notify(text: str, pixmap: QPixmap | None = None, tray: QSystemTrayIcon | None = None,

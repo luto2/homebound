@@ -7,7 +7,7 @@ from PySide6.QtCore import QDateTime, QPoint, QRect, QTimeZone
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
 
-from conftest import HOME, SCAN, UNIVERSE
+from conftest import HOME, SCAN, UNIVERSE, pick_system
 from homebound.mapdb.store import Ship, Structure
 from homebound.mapping.signature_parser import ScanResult, merge_scan, parse_paste
 from homebound.ui import map_scene
@@ -251,6 +251,22 @@ def test_the_node_shows_the_ship_chip_and_the_timer_tab(state, monkeypatch, qt_a
     state.store.replace_ships(HOME.id, old)
     assert state.ship_chip(HOME.id) == "" and state.ship_chip(99) == ""
     assert scene.refresh_scan_status() == 1 and node.ship_chip == ""
+
+
+def test_a_rebuilt_map_shows_chips_and_tabs_at_once(state) -> None:
+    """A rebuild reads them for all systems together, and gets what each system says for itself."""
+    cut_off, plain = (pick_system(name, exclude=(HOME.id,)).id for name in ("C3", "C5"))
+    state.store.add_system(plain)
+    state.store.add_system(cut_off)
+    state.store.update_system(cut_off, cut_off_at=iso(minutes=-12))
+    merge_scan(state.store, HOME.id, parse_paste(SHIPS_DSCAN, UNIVERSE))
+    state.store.upsert_structure(Structure(HOME.id, "Fortizar", "x", timer_at=iso(hours=4, minutes=1)))
+    nodes = MapScene(state).nodes
+    shown = {system_id: (nodes[system_id].ship_chip, nodes[system_id].timer_tab, nodes[system_id].cut_off)
+             for system_id in (HOME.id, cut_off, plain)}
+    assert shown == {HOME.id: ("⚔ 3", "⏱ 4h", ""), cut_off: ("", "", "12m"), plain: ("", "", "")}
+    assert shown == {system_id: (state.ship_chip(system_id), state.timer_tab(system_id), state.cut_off_age(system_id))
+                     for system_id in shown}
 
 
 def test_a_timer_warns_once_fifteen_minutes_before(state) -> None:

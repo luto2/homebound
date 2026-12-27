@@ -38,6 +38,7 @@ def main() -> int:
 
     from . import settings as settings_module
     from .platform.instance import acquire_single_instance
+    from .platform.log import set_up_log
     from .theme.qss import apply_theme
 
     application = QApplication.instance()
@@ -54,6 +55,7 @@ def main() -> int:
         guard = acquire_single_instance(settings_module.DATA_DIR)
         if guard is None:   # Homebound already runs on this folder; it was asked to show its window
             return 0
+    set_up_log(settings_module.DATA_DIR)
     try:
         return _run(application, guard)
     finally:

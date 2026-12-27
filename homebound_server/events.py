@@ -5,6 +5,7 @@ Events are stored with IDs only; :meth:`Events.flush` turns them into Discord em
 """
 import json
 import logging
+import re
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -31,6 +32,11 @@ TITLES = {
     "server_started": ("Server started", GREY),
 }
 STATE_WORDS = {"warning": "warning (payment missed, still editable)", "read_only": "read-only", "deleted": "deleted"}
+
+
+def plain(value: object) -> str:
+    """Return text that players wrote so that Discord shows it as it is: no links, mentions or formatting."""
+    return re.sub(r"([\\*_~`|>#\[\]()<:@/-])", r"\\\1", " ".join(str(value or "").split()))
 
 
 class Events:
@@ -157,7 +163,7 @@ class Events:
         if kind == "map_limit_request":
             text = f"{self._character(payload.get('sender_char'), cache)} mailed the receiving character."
             fields = [("Account", self._account(payload.get("account_id"), cache)),
-                      ("Cloud maps now", str(payload.get("maps", 0))), ("Subject", payload.get("subject") or "(none)")]
+                      ("Cloud maps now", str(payload.get("maps", 0))), ("Subject", plain(payload.get("subject")) or "(none)")]
             if payload.get("account_id"):
                 footer = f"Raise the limit: homebound-server admin map-limit a{payload['account_id']} <maps>"
         elif kind == "trial_refused":
@@ -168,7 +174,7 @@ class Events:
         elif kind == "unmatched_donation":
             sender = self._character(payload.get("char_id"), cache, corp=payload.get("corp", False))
             text = f"{isk(payload.get('amount'))} from {sender} matched no account."
-            fields = [("Reason text", payload.get("reason") or "(empty)"),
+            fields = [("Reason text", plain(payload.get("reason")) or "(empty)"),
                       ("Earlier unmatched", f"{payload.get('before_total', 0)} total, "
                                             f"{payload.get('before_30_days', 0)} in 30 days")]
             if payload.get("journal_id") is not None:
@@ -181,16 +187,16 @@ class Events:
                     f"{STATE_WORDS.get(payload.get('new') or '', payload.get('new'))} (were {payload.get('old')}).")
             maps = [row["name"] for row in self.db.all("SELECT name FROM maps WHERE payer_id=? ORDER BY created_at",
                                                        (payload["payer_id"],))]
-            fields = [("Maps", ", ".join(maps) or "none")]
+            fields = [("Maps", plain(", ".join(maps)) or "none")]
         elif kind == "character_transferred":
             text = (f"{self._character(payload.get('char_id'), cache)} changed owner and was taken off "
                     f"account {self._account(payload.get('account_id'), cache)}.")
         elif kind == "receiver_linked":
             text = f"{self._character(payload.get('char_id'), cache)} is now the receiving character."
         elif kind == "mail_given_up":
-            text = (f"The mail \"{payload.get('subject')}\" to {self._character(payload.get('recipient_id'), cache)} "
+            text = (f"The mail \"{plain(payload.get('subject'))}\" to {self._character(payload.get('recipient_id'), cache)} "
                     f"failed {payload.get('attempts')} times and won't be tried again.")
-            fields = [("Last error", (payload.get("error") or "")[:1000]), ("Key", payload.get("key", ""))]
+            fields = [("Last error", plain(payload.get("error"))[:1000]), ("Key", payload.get("key", ""))]
             footer = "List them: homebound-server admin mails"
         elif kind == "server_started":
             starts = payload.get("starts", 1)
@@ -199,7 +205,7 @@ class Events:
                 title, color = "Restart loop?", RED
                 text += f" That is {starts} starts in {payload.get('minutes')} minutes."
         else:
-            text = ", ".join(f"{key}: {value}" for key, value in payload.items())
+            text = ", ".join(f"{key}: {plain(value)}" for key, value in payload.items())
         embed = {"title": f"Homebound · {title}", "description": text[:4000], "color": color,
                  "fields": [{"name": name, "value": value[:1024] or "-", "inline": len(value) < 40}
                             for name, value in fields]}

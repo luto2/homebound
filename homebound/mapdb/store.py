@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, overload
 
 from ..platform.paths import read_only_uri
-from ..validation import require_choice, require_integer, require_text, require_type
+from ..validation import is_time, require_choice, require_integer, require_text, require_type
 
 # Re-exported: the lifetime constants live in homebound.lifetime so theme code can use them without the store.
 from ..lifetime import (  # noqa: F401
@@ -428,6 +428,13 @@ class _Reads:
 # asks for every system one by one reads it once, a batch that writes between its lookups doesn't reread it.
 LOOKUPS_BEFORE_READING_ALL = 8
 
+# (table, column, whether it can't be empty) of the times that come from other members
+TIME_COLUMNS = (("systems", "added_at", True), ("systems", "scanned_at", False), ("systems", "cut_off_at", False),
+                ("connections", "lifetime_set_at", False), ("connections", "created_at", True),
+                ("signatures", "lifetime_set_at", False), ("signatures", "created_at", True), ("signatures", "seen_at", False),
+                ("aliases", "set_at", True), ("ships", "created_at", True), ("ships", "seen_at", False),
+                ("structures", "timer_at", False), ("structures", "created_at", True), ("structures", "seen_at", False))
+
 
 def _check_columns(changes: dict, allowed: list[str], table: str) -> None:
     """Reject column names that aren't part of a table, so a typo can't silently do nothing.
@@ -565,6 +572,7 @@ class Store:
             legacy_names = bool(self._columns("systems")) and "label" not in self._columns("systems")
             self._migrate()
             self.database.executescript(files("homebound.mapdb").joinpath("schema.sql").read_text())
+            self._clear_unreadable_times()
             if legacy_names:   # names used to be derived: the ones the map shows are frozen once it is open
                 self.database.execute("INSERT OR REPLACE INTO key_value VALUES (?, '1')", (LEGACY_NAMES_KEY,))
                 self.database.commit()
@@ -630,6 +638,17 @@ class Store:
     def _columns(self, table: str) -> set[str]:
         """Return the column names a table has now (empty if the table doesn't exist)."""
         return _table_columns(self.database, table)
+
+    def _clear_unreadable_times(self) -> None:
+        """Empty the times that aren't ISO times of this century with a time zone (or set them to now where one is needed).
+
+        A sync server up to 1.3.1 let a member's app send any text, and the map couldn't be opened with one.
+        """
+        self.database.create_function("is_time", 1, is_time, deterministic=True)
+        for table, column, needed in TIME_COLUMNS:
+            self.database.execute(f"UPDATE {table} SET {column} = ? WHERE {column} IS NOT NULL AND NOT is_time({column})",
+                                  (utc_now_iso() if needed else None,))
+        self.database.commit()
 
     def _migrate(self) -> int:
         """Bring an older map file up to the current schema (see ``_apply_migrations``).

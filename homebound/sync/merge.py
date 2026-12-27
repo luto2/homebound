@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..mapdb.store import HOLE_EPOCH
-from .protocol import CREATED_FIELD, MAX_FIELDS, Op, defaults_left_out, key_text, watched_ids
+from .protocol import CREATED_FIELD, MAX_FIELDS, MAX_HOLE, Op, defaults_left_out, key_text, watched_ids
 
 PLACEMENT = "placement"
 
@@ -371,8 +371,12 @@ def settle_hole_numbers(state: MapState, ops: list[Op], after: MapState | None =
                                  for child, hole in holes[system_id].items())
             if not taken:
                 continue
-            target = highest[system_id] = highest[system_id] + 1
-            raised[system_id] = target
+            if highest[system_id] < MAX_HOLE:
+                target = highest[system_id] = highest[system_id] + 1
+                raised[system_id] = target
+            else:                            # someone used the last number: take a free one
+                used = {*numbers[system_id].values(), *holes[system_id].values()}
+                target = next((free for free in range(1, MAX_HOLE + 1) if free not in used), number)
         ops[index] = op.with_fields(hole_index=target)
         numbers[system_id][signature_id] = target
         settled[f"signature:{key_text(op.key)}"] = {"hole_index": target}

@@ -15,7 +15,7 @@ from websockets.exceptions import WebSocketException
 from websockets.sync.client import ClientConnection, connect
 
 from ..http import ssl_context
-from .protocol import MAX_SNAPSHOT_BYTES
+from .protocol import MAX_SNAPSHOT_BYTES, message_from_server
 
 log = logging.getLogger("homebound.sync")
 BACKOFF_START, BACKOFF_MAX, BACKOFF_RESET = 1.0, 60.0, 60.0
@@ -107,7 +107,7 @@ class SocketWorker:
                     self.on_state("connected")
                     for text in connection:
                         try:
-                            message = json.loads(text)
+                            message = message_from_server(text)
                         except ValueError:
                             continue
                         if isinstance(message, dict):

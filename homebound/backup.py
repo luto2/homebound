@@ -31,10 +31,15 @@ SQLITE_HEADER = b"SQLite format 3\0"
 SETTINGS_MEMBER = "settings.json"
 # settings that belong to the map list, not to the user's choices: a settings restore keeps the current ones
 MAP_LIST_KEYS = ("maps", "active_map", "home_system", "naming_scheme")
+# where this install sends its session and its copies: a backup from somewhere else must not redirect them
+KEPT_KEYS = (*MAP_LIST_KEYS, "sync_server", "backup_copy_directory")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{4}_(?P<reason>[a-z]+)(?:-\d+)?\.zip$")
 # what reading a member of a damaged zip can raise: a missing member, a broken or cut-off deflate
 # stream, an encrypted member, an unknown compression
+MAX_TEXT_BYTES = 4 * 1024 * 1024          # the manifest and the settings in a backup, unpacked
+MAX_MAP_FILE_BYTES = 512 * 1024 * 1024    # a map file in one
+MAX_FILES, MAX_BACKUP_BYTES = 10_000, 8 * 1024 ** 3      # everything in one, unpacked
 ZIP_READ_ERRORS = (OSError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError)
 
 
@@ -234,6 +239,34 @@ def _valid_map_entry(entry: object) -> bool:
             and entry.get("naming_scheme", "numeric") in settings_module.SCHEMES)
 
 
+def check_archive(archive: zipfile.ZipFile) -> None:
+    """Refuse a zip that Homebound didn't make: too much in it, or compressed in a way Python unpacks without a limit.
+
+    Raises:
+        zipfile.BadZipFile: If it is one.
+    """
+    if len(archive.infolist()) > MAX_FILES or sum(info.file_size for info in archive.infolist()) > MAX_BACKUP_BYTES:
+        raise zipfile.BadZipFile("there is too much in it")
+    for info in archive.infolist():
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise zipfile.BadZipFile(f"{info.filename} is compressed in a way Homebound doesn't use")
+
+
+def read_member(archive: zipfile.ZipFile, member: str, limit: int) -> bytes:
+    """Read a file from a backup, which may come from someone else, unless it unpacks to more than ``limit`` bytes.
+
+    Raises:
+        zipfile.BadZipFile: If it is too large.
+        KeyError: If there is no such file.
+    """
+    check_archive(archive)
+    with archive.open(member) as file:
+        data = file.read(limit + 1)                      # the size the zip gives can be wrong
+    if len(data) > limit:
+        raise zipfile.BadZipFile(f"{member} is too large")
+    return data
+
+
 def read_manifest(path: Path) -> dict:
     """Return the manifest of a backup zip.
 
@@ -246,7 +279,7 @@ def read_manifest(path: Path) -> dict:
     require_type(path, Path, "path")
     try:
         with zipfile.ZipFile(path) as archive:
-            manifest = json.loads(archive.read(MANIFEST))
+            manifest = json.loads(read_member(archive, MANIFEST, MAX_TEXT_BYTES))
     except (*ZIP_READ_ERRORS, json.JSONDecodeError, UnicodeDecodeError) as error:
         raise BackupError(f"{path.name} is not a readable backup: {error}") from error
     if not isinstance(manifest, dict) or not isinstance(manifest.get("maps"), dict):
@@ -399,7 +432,7 @@ def _extract_map(archive: zipfile.ZipFile, member: str, temporary: Path, number:
         BackupError: If the member is missing or the file is damaged.
     """
     try:
-        data = archive.read(member)
+        data = read_member(archive, member, MAX_MAP_FILE_BYTES)
     except KeyError as error:
         raise BackupError(f"The backup has no file {member}") from error
     except ZIP_READ_ERRORS as error:
@@ -518,9 +551,9 @@ def restore_settings(backup: Path, settings: Settings) -> int:
     require_type(settings, Settings, "settings")
     try:
         with zipfile.ZipFile(backup) as archive:
-            raw = json.loads(archive.read(SETTINGS_MEMBER))
+            raw = json.loads(read_member(archive, SETTINGS_MEMBER, MAX_TEXT_BYTES))
     except (*ZIP_READ_ERRORS, json.JSONDecodeError, UnicodeDecodeError) as error:
         raise BackupError(f"{backup.name} has no readable settings: {error}") from error
     if not isinstance(raw, dict):
         raise BackupError(f"{backup.name} has no readable settings")
-    return settings._apply({key: value for key, value in raw.items() if key not in MAP_LIST_KEYS})
+    return settings._apply({key: value for key, value in raw.items() if key not in KEPT_KEYS})

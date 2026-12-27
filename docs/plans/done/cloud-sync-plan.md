@@ -187,7 +187,7 @@ After the EVE login in the browser, the browser has to hand the result back to t
 ### Sessions
 - The server issues its own opaque session tokens: 32 random bytes, stored only as a hash.
 - There is **one session per device**, with a device name, the creation time and the last use.
-- Lifetime: 90 days, renewed on use. The user has to log in again with SSO at least every 90 days.
+- Lifetime: 90 days from the login; use does not extend it. The user has to log in again with SSO at least every 90 days.
 - **"Later" button:** when a forced re-login is due (the 90 days are up, or a transfer check, see below), the prompt offers **"Do it later"** next to "Sign in". It pushes the expiry back by **36 hours**, once. After that, signing in is required. This way the mapper keeps working in the middle of an op. For a transfer check, the character stays on its maps during the 36 hours, so a sold character would keep access for at most 36 hours longer.
 - Sessions are revoked on logout, when a character is unlinked, and when a character transfer is detected (below). The account dialog lists all devices, each with a "Sign out" button.
 - Web view (once it exists): the same tokens in an HttpOnly, Secure, SameSite=Lax cookie that lasts 30 days.

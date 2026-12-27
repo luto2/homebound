@@ -127,6 +127,11 @@ class Socket:
         self.context.__exit__(None, None, None)
 
 
+def account(harness: Harness, token: str) -> int:
+    """Return a token's account."""
+    return harness.api("GET", "/api/account", token).json()["account_id"]
+
+
 def setup_map(harness: Harness, isk: float = 1e9, role: str = "editor"):
     """Kira owns a map with home on it; Bob is invited as an editor (or ``role``). Returns (map, kira token, bob token)."""
     kira = harness.login(91000001, "Kira")

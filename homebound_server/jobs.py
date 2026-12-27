@@ -173,5 +173,8 @@ async def run_jobs(service: Service) -> None:
     """Run every job on its interval forever; a failing job is logged and reported, then retried."""
     jobs = Jobs(service)
     while True:
-        await jobs.tick(datetime.now(timezone.utc))
+        try:
+            await jobs.tick(datetime.now(timezone.utc))
+        except Exception:   # noqa: BLE001 - e.g. a locked database while a failure is reported: go on with the next round
+            log.exception("a round of jobs failed")
         await asyncio.sleep(5)

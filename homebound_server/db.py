@@ -326,7 +326,8 @@ class Database:
             try:
                 yield self.connection
             except BaseException:
-                self.connection.execute("ROLLBACK")
+                if self.connection.in_transaction:     # a full disk rolled back already
+                    self.connection.execute("ROLLBACK")
                 self._changes += 1
                 raise
             try:

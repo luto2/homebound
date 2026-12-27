@@ -343,6 +343,33 @@ def test_a_conflict_puts_the_server_version_back(pair) -> None:
     assert map_rows(bob.store) == map_rows(kira.store)
 
 
+def test_a_refused_edit_goes_away_although_the_connection_ended_before_the_snapshot(pair) -> None:
+    """The next join asks for the snapshot again."""
+    _, kira, bob = pair
+    bob.disconnect()
+    with bob.store.batch():
+        bob.store.add_system(C3, parent_id=HOME.id, hole_index=2)
+        bob.store.add_connection(HOME.id, C3)
+    with kira.store.batch():
+        kira.store.add_system(C2, parent_id=HOME.id, hole_index=2)
+        kira.store.add_connection(HOME.id, C2)
+    pump_all(kira)
+    bob.reader.join(10)
+    bob.inbox.get()                             # the end of the first connection
+    bob.connect()
+    while not bob.notices:
+        bob.engine.handle(bob.inbox.get(timeout=10))
+    bob.disconnect()
+    bob.reader.join(10)
+    while not bob.inbox.empty():                # what it never read
+        bob.inbox.get()
+    assert bob.store.has_system(C3) and bob.replica.needs_snapshot
+    bob.connect()
+    pump_all(kira, bob)
+    assert not bob.store.has_system(C3) and not bob.replica.needs_snapshot
+    assert map_rows(bob.store) == map_rows(kira.store)
+
+
 def test_a_viewer_edit_is_reverted(pair) -> None:
     """After a demotion to viewer, Bob's edit is refused and undone locally."""
     harness, kira, bob = pair

@@ -11,6 +11,7 @@ Remote changes are written through the Store in a ``remote`` batch, so they are 
 can't be undone. Only synced columns are written; local ones (sig ``state``, layout overrides) stay.
 """
 import json
+import logging
 import uuid
 from typing import Any, overload
 
@@ -18,9 +19,10 @@ from ..mapdb.store import (ENTITY_TABLES, ENTITY_WHERE, MAP_SETTING_KEYS, NAMES_
                            key_values, utc_now_iso)
 from .hlc import MAX_COUNTER, HybridClock, format_hlc, parse_hlc
 from .merge import Effect, EntityState, MapState, apply_op
-from .protocol import (FIELDS, LAYOUT_FIELDS, PROTOCOL, Op, full_ops_for_rows, key_from_json, key_from_text, key_text,
-                       op_from_json, ops_for_peer, ops_from_action, row_key)
+from .protocol import (FIELDS, LAYOUT_FIELDS, NEEDED, PROTOCOL, InvalidOp, Op, full_ops_for_rows, is_storable,
+                       key_from_json, key_from_text, key_text, op_from_json, ops_for_peer, ops_from_action, row_key)
 
+log = logging.getLogger(__name__)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sync_entities (kind TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
@@ -272,7 +274,11 @@ class LocalReplica:
         effects = []
         with self.store.batch(origin="remote") as action:
             for message in messages:
-                op = op_from_json(message)
+                try:
+                    op = op_from_json(message)
+                except InvalidOp as error:       # an older server let it through: one bad edit must not stop the rest
+                    log.warning("skipped an edit: %s", error)
+                    continue
                 state, effect = apply_op(self.entity(op.entity, op.key), op)
                 self._save_entity(op.entity, op.key, state)
                 effects.append((effect, state))
@@ -297,14 +303,24 @@ class LocalReplica:
         with self.store.batch(origin="remote") as action:
             self.database.execute("DELETE FROM sync_entities")
             for item in entities:
-                self._save_entity(item["e"], key_from_json(item["e"], item["k"]), EntityState.from_json(item))
+                try:
+                    key = key_from_json(item["e"], item["k"])
+                except InvalidOp as error:
+                    log.warning("skipped an entry of the map: %s", error)
+                    continue
+                self._save_entity(item["e"], key, EntityState.from_json(item))
             for batch in self.outbox():
                 for message in batch["ops"]:
-                    op = op_from_json(message)
+                    try:
+                        op = op_from_json(message)
+                    except InvalidOp as error:          # queued by an older app; the server will refuse the batch
+                        log.warning("skipped a queued edit: %s", error)
+                        continue
                     state, _ = apply_op(self.entity(op.entity, op.key), op)
                     self._save_entity(op.entity, op.key, state)
             self.reconcile()
             self.database.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('last_seq', ?)", (str(seq),))
+            self.database.execute("DELETE FROM sync_meta WHERE key='needs_snapshot'")
         return action
 
     def acknowledge(self, batch_id: str, seq: int, stamped: dict) -> Action:
@@ -361,6 +377,16 @@ class LocalReplica:
         self.database.execute("DELETE FROM sync_outbox WHERE batch_id=?", (batch_id,))
         self.store._commit()
 
+    def refuse_batch(self, batch_id: str) -> None:
+        """Do :meth:`drop_batch`, and remember that the map shows an edit the server doesn't have until a snapshot is in."""
+        self.database.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('needs_snapshot', '1')")
+        self.drop_batch(batch_id)
+
+    @property
+    def needs_snapshot(self) -> bool:
+        """Whether an edit was refused and the snapshot that puts the server's version back hasn't come."""
+        return self.meta("needs_snapshot") is not None
+
     # ------------------------------------------------------------ writing the map
     def reconcile(self) -> None:
         """Make the map tables show exactly the visible merged state (inside an open batch)."""
@@ -385,7 +411,13 @@ class LocalReplica:
         if not state.exists:
             self._write(entity, key, None)
             return
-        values = {name: value for name, value in state.fields.items() if name in FIELDS[entity]}
+        values = {}
+        for name, value in state.fields.items():
+            if name in FIELDS[entity]:
+                if is_storable(entity, name, value):
+                    values[name] = value
+                elif is_storable(entity, name, None):       # empty instead of unreadable, also in the map file
+                    values[name] = None
         if entity == "system":
             parent, hole = state.placement
             if not placement or (parent is not None and not self.store.has_system(parent)):
@@ -474,6 +506,8 @@ class LocalReplica:
             if changes:
                 store._update_row(entity, key, changes)
             return
+        if entity in NEEDED and NEEDED[entity] not in values:
+            return                                # nothing to show without it
         store._touch(entity, key)
         now = utc_now_iso()
         if entity == "system":

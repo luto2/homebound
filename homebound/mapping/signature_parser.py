@@ -27,7 +27,7 @@ from .scan_type_table import SCAN_TYPES
 
 SIGNATURE_ID_PATTERN = re.compile(r"^[A-Z]{3}-\d{3}$")
 WORMHOLE_CODE_PATTERN = re.compile(r"\b([A-Z]\d{3}|K162)\b")
-PERCENT_PATTERN = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
+PERCENT_PATTERN = re.compile(r"(?<!\d)(\d{1,3}(?:[.,]\d{1,9})?)\s{0,9}%")
 
 # substring (lowercase) -> group key; English first, a few German client strings as a bonus
 GROUPS = [

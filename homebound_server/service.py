@@ -2,9 +2,12 @@
 
 The web layer (:mod:`homebound_server.app`) only translates HTTP and WebSocket messages into calls here.
 """
+import hmac
+import json
 import logging
 import shutil
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,6 +33,8 @@ from .prune import prune_ops
 log = logging.getLogger("homebound.server")
 VERSION = "1.3.1"
 RECEIVER_LINK_MINUTES = 30
+ENDED_SESSION_DAYS = 30
+EXPORT_ENTITIES = 50                      # in one piece of an export
 RETENTION_DAYS = 365           # payment records etc. after an account is deleted (privacy policy §7)
 
 
@@ -157,14 +162,18 @@ class Service:
           and the account row itself (characters and sessions went at deletion)
         - unmatched payments and their problem mails, admin events, and payment strikes older than 12 months
 
+        - what is left of deleted maps (their names) after 12 months
+        - invites that ended, and signed-out sessions after 30 days
+
         Trial records stay: they keep a character from starting a second free trial.
 
         Returns:
             How many rows of each kind were deleted.
         """
         cutoff = iso((now or utc_now()) - timedelta(days=RETENTION_DAYS))
-        counts = {"accounts": 0, "payments": 0, "mails": 0, "unmatched": 0, "events": 0, "strikes": 0}
+        counts = {"accounts": 0, "maps": 0, "sessions": 0, "invites": 0, "payments": 0, "mails": 0, "unmatched": 0, "events": 0, "strikes": 0}
         with self.db.transaction():
+            counts["maps"] = self.db.execute("DELETE FROM maps WHERE deleted_at < ?", (cutoff,)).rowcount     # their names
             for account in self.db.all("SELECT id FROM accounts WHERE deleted_at IS NOT NULL AND deleted_at < ?",
                                        (cutoff,)):
                 account_id = account["id"]
@@ -176,6 +185,8 @@ class Service:
                         counts["mails"] += self.db.execute("DELETE FROM outgoing_mails WHERE key=?",
                                                            (f"receipt:{journal_id}",)).rowcount
                     counts["payments"] += self.db.execute("DELETE FROM payments WHERE payer_id=?", (payer,)).rowcount
+                    counts["maps"] += self.db.execute("DELETE FROM maps WHERE payer_id=? AND deleted_at IS NOT NULL",
+                                                      (payer,)).rowcount
                     if not self.db.one("SELECT 1 FROM maps WHERE payer_id=?", (payer,)):
                         self.db.execute("DELETE FROM billing WHERE payer_id=?", (payer,))
                         self.db.execute("DELETE FROM payers WHERE id=?", (payer,))
@@ -185,16 +196,25 @@ class Service:
             for row in self.db.all("SELECT journal_id FROM unmatched WHERE seen_at < ?", (cutoff,)):
                 counts["mails"] += self.db.execute("DELETE FROM outgoing_mails WHERE key=?",
                                                    (f"unassigned:{row['journal_id']}",)).rowcount
+            counts["sessions"] = self.db.execute(     # signed-out devices, with the names of their computers
+                "DELETE FROM sessions WHERE revoked_at < ? OR expires_at < ?",
+                (iso((now or utc_now()) - timedelta(days=ENDED_SESSION_DAYS)), cutoff)).rowcount
+            counts["invites"] = self.db.execute("DELETE FROM invites WHERE expires_at < ? OR uses_left <= 0",
+                                                (iso(now or utc_now()),)).rowcount
             counts["unmatched"] = self.db.execute("DELETE FROM unmatched WHERE seen_at < ?", (cutoff,)).rowcount
             counts["events"] = self.db.execute("DELETE FROM admin_events WHERE created_at < ?", (cutoff,)).rowcount
             counts["strikes"] = self.db.execute("DELETE FROM payment_strikes WHERE last_at < ?", (cutoff,)).rowcount
         return counts
 
     def export(self, account_id: int) -> dict:
-        """Return the GDPR export of an account (plan §19)."""
+        """Return the GDPR export of an account (plan §19) in one piece."""
+        return json.loads("".join(self.export_parts(account_id)))
+
+    def export_parts(self, account_id: int) -> Iterator[str]:
+        """Return the export as JSON in small pieces, so big maps neither fill the memory nor hold up the others."""
         payer_id = self.maps.payer_for_account(account_id)
         owned = [each for each in self.maps.maps_of(account_id) if each["role"] == "owner"]
-        return {
+        rest = {
             "account": dict(self.db.required("SELECT * FROM accounts WHERE id=?", (account_id,))),
             "characters": [dict(row) for row in self.db.all("SELECT char_id, name, corp_id, linked_at FROM characters "
                                                             "WHERE account_id=?", (account_id,))],
@@ -204,10 +224,17 @@ class Service:
             "billing": dict(self.db.required("SELECT code, balance_isk, paid_until, state FROM billing WHERE payer_id=?",
                                         (payer_id,))),
             "payments": [dict(row) for row in self.db.all("SELECT * FROM payments WHERE payer_id=?", (payer_id,))],
-            "owned_maps": [{"id": each["id"], "name": each["name"],
-                            "entities": [{"e": entity, "k": key, **state.to_json()} for (entity, key), state in
-                                         self.hub.state(each["id"]).entities.items()]} for each in owned],
         }
+        yield json.dumps(rest)[:-1] + ', "owned_maps": ['
+        for number, each in enumerate(owned):
+            yield (", " if number else "") + json.dumps({"id": each["id"], "name": each["name"]})[:-1] + ', "entities": ['
+            entities = list(self.hub.state(each["id"]).entities.items())
+            for start in range(0, len(entities), EXPORT_ENTITIES):
+                yield (", " if start else "") + ", ".join(
+                    json.dumps({"e": entity, "k": key, **state.to_json()})
+                    for (entity, key), state in entities[start:start + EXPORT_ENTITIES])
+            yield "]}"
+        yield "]}"
 
     # ------------------------------------------------------------ maps
     def create_map(self, account_id: int, client_id: str, name: str, char_id: int | None, corp: bool,
@@ -312,8 +339,12 @@ class Service:
         now = now or utc_now()
         made = 0
         for row in self.db.all("SELECT id, home_system_id FROM maps WHERE deleted_at IS NULL"):
-            ops = prune_ops(self.hub.state(row["id"]), row["home_system_id"], now, self.hub.server_hlc(),
-                            SERVER_CLIENT_ID)
+            try:
+                ops = prune_ops(self.hub.state(row["id"]), row["home_system_id"], now, self.hub.server_hlc(),
+                                SERVER_CLIENT_ID)
+            except Exception:        # noqa: BLE001 - one map must not keep the others from being cleaned up
+                log.exception("can't prune %s", row["id"])
+                continue
             if ops:
                 for start in range(0, len(ops), 500):
                     self.hub.server_batch(row["id"], ops[start:start + 500])
@@ -398,7 +429,7 @@ class Service:
             AuthError: ``unauthorized`` for an unknown, used or expired key.
         """
         stored = (self._meta("receiver_link") or "").split()
-        if len(stored) != 2 or stored[0] != token_hash(key) or stored_time(stored[1]) < utc_now():
+        if len(stored) != 2 or not hmac.compare_digest(stored[0], token_hash(key)) or stored_time(stored[1]) < utc_now():
             raise AuthError("unauthorized", "This link is unknown, used or expired. Make a new one with "
                                             "homebound-server admin receiver-link.")
         if not (self.config.token_key or self.config.dev):
@@ -411,7 +442,7 @@ class Service:
     def is_receiver_state(self, state: str) -> bool:
         """Return whether an SSO callback belongs to the receiver link (not to an app login)."""
         stored = (self._meta("receiver_state") or "").split()
-        return bool(state) and len(stored) == 2 and stored[0] == state
+        return bool(state) and len(stored) == 2 and hmac.compare_digest(stored[0].encode(), state.encode())
 
     def finish_receiver_link(self, state: str, code: str) -> str:
         """Store the receiving character's refresh token. Returns the character's name.
@@ -422,7 +453,7 @@ class Service:
         """
         stored = (self._meta("receiver_state") or "").split()
         self._set_meta("receiver_state", None)
-        if len(stored) != 2 or stored[0] != state or stored_time(stored[1]) < utc_now():
+        if len(stored) != 2 or not hmac.compare_digest(stored[0].encode(), state.encode()) or stored_time(stored[1]) < utc_now():
             raise AuthError("invalid", "The login took too long. Make a new link and try again.")
         if not (self.config.token_key or self.config.dev):
             self._seal("")                   # raises: set the key before the token arrives

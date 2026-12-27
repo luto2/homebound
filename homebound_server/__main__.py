@@ -5,35 +5,39 @@ import contextlib
 import json
 import logging
 import sys
+import time
 from typing import Any
 
 from homebound.sync.protocol import MAX_MESSAGE_BYTES
 
+from .app import INVITE_IN_PATH
 from .config import Config
 from .db import iso, utc_now
 from .service import Service
 
 
 class HideQuery(logging.Filter):
-    """Cuts the query string off uvicorn's access lines: it can hold login codes, states and one-time keys."""
+    """Cuts what lets someone in out of uvicorn's access lines: query strings (login codes, keys) and invite codes."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Change the record; it is always logged. The path is the third of uvicorn's five arguments."""
         if isinstance(record.args, tuple) and len(record.args) == 5:
             client, method, path, *rest = record.args
-            record.args = (client, method, str(path).split("?", 1)[0], *rest)
+            record.args = (client, method, INVITE_IN_PATH.sub(r"\1…", str(path).split("?", 1)[0]), *rest)
         return True
 
 
 def set_up_logging() -> None:
     """Log to stderr, without the secrets that sit in URLs."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.Formatter.converter = time.gmtime
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+                        datefmt="%Y-%m-%dT%H:%M:%SZ")
     logging.getLogger("httpx").setLevel(logging.WARNING)      # at INFO it logs each URL, the Discord webhook's too
     logging.getLogger("uvicorn.access").addFilter(HideQuery())
 
 
 UVICORN_OPTIONS: dict[str, Any] = {
-    "proxy_headers": True, "forwarded_allow_ips": "127.0.0.1",
+    "server_header": False, "proxy_headers": True, "forwarded_allow_ips": "127.0.0.1",
     "ws_max_size": 2 * MAX_MESSAGE_BYTES,       # the app answers too_large up to here, uvicorn hangs up above
     "ws": "homebound_server.frames:SharedFrameProtocol"}
 
@@ -128,6 +132,9 @@ def admin(options: argparse.Namespace) -> int:
         db.execute("UPDATE accounts SET suspended_at=? WHERE id=?",
                    (iso(utc_now()) if args[1] == "on" else None, account_of(args[0])))
         result = {"ok": True}
+    elif command == "revoke":          # revoke <account|char|all>: sign out every device
+        accounts = [row["id"] for row in db.all("SELECT id FROM accounts")] if args[0] == "all" else [account_of(args[0])]
+        result = {"revoked": sum(service.auth.revoke(account_id) for account_id in accounts)}
     elif command == "export":
         result = service.export(account_of(args[0]))
     elif command == "delete-account":
@@ -164,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8080)
     tool = sub.add_parser("admin", help="admin commands: lookup, credit, credit-corp, comp, free-maps, map-limit, "
-                                        "reset-strikes, maps, delete-map, unmatched, refunded, suspend, export, "
+                                        "reset-strikes, maps, delete-map, unmatched, refunded, suspend, revoke, export, "
                                         "delete-account, new-key, receiver-link, receiver, mails, run <job>")
     tool.add_argument("command")
     tool.add_argument("args", nargs="*")
