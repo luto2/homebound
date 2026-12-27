@@ -23,7 +23,7 @@ from homebound_server.app import create_app
 from homebound_server.db import iso, utc_now
 from homebound_server.frames import SharedGroup, SharedMessage
 from homebound_server.hub import Connection, PushGroup
-from server_helpers import Harness, free_port, run_app, setup_map, system_op
+from server_helpers import Harness, account, free_port, run_app, setup_map, system_op
 from test_fast_paths import SYSTEMS
 
 
@@ -234,8 +234,8 @@ def test_a_removed_member_is_told_and_a_revoked_socket_closed(server) -> None:
         link.send(json.dumps({"t": "join", "map": map_id, "last_seq": 0}))
         while json.loads(link.recv(timeout=5))["t"] != "presence_all":
             pass
-        account = harness.api("GET", "/api/account", bob).json()["account_id"]
-        harness.api("DELETE", f"/api/maps/{map_id}/members/{account}", kira)
+        bob_id = account(harness, bob)
+        harness.api("DELETE", f"/api/maps/{map_id}/members/{bob_id}", kira)
         while (message := json.loads(link.recv(timeout=5))).get("code") != "not_member":
             assert message["t"] in ("members", "status")
         harness.api("POST", "/api/logout", bob)

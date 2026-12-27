@@ -30,6 +30,11 @@ from .maps import EDIT_ROLES, MANAGE_ROLES, Maps
 
 log = logging.getLogger("homebound.server")
 security_log = logging.getLogger("homebound.security")
+
+
+def log_security_event(event: str, account_id: int | None, path: str, **details: Any) -> None:
+    """Log who did what where as one JSON object. Never pass a code or token."""
+    security_log.info(json.dumps({"event": event, "account": account_id, "path": path, **details}))
 TAIL_DAYS = 7
 TAIL_MAX_OPS = 10_000
 TAIL_MAX_BYTES = 16 * 1024 * 1024       # the edits kept per map for those who come back; without them they get the whole map
@@ -303,8 +308,7 @@ class Hub:
         if len(self.refusals) >= 1000:
             self.refusals = {key: at for key, at in self.refusals.items() if now - at < 60}
         self.refusals[what] = now
-        security_log.info(json.dumps({"event": "refused", "account": connection.account_id, "path": "/ws",
-                                      "map": what[1] and what[1][:MAX_LOGGED], "code": code}))
+        log_security_event("refused", connection.account_id, "/ws", map=what[1] and what[1][:MAX_LOGGED], code=code)
 
     def _keep_tail_short(self, map_id: str, seq: int, added: int) -> None:
         """Count the bytes of a map's kept edits, and drop the older half once there are too many."""
@@ -352,7 +356,7 @@ class Hub:
                 return
             connection.maps.add(map_id)
             self.subscribers.setdefault(map_id, {})[connection.id] = connection
-            security_log.info(json.dumps({"event": "joined", "account": connection.account_id, "path": "/ws", "map": map_id}))
+            log_security_event("joined", connection.account_id, "/ws", map=map_id)
             seq = self.seq(map_id)
             first_in_tail = self.db.value("SELECT min(seq) FROM ops WHERE map_id=?", (map_id,), seq + 1)
             if isinstance(last_seq, int) and 0 < last_seq <= seq and last_seq >= first_in_tail - 1:

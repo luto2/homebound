@@ -8,6 +8,8 @@ from pathlib import Path
 from ..validation import require_type
 
 LOG_FILE = "homebound.log"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"         # the server's log looks the same
+LOG_DATE_FORMAT = "%Y-%m-%dT%H:%M:%SZ"                                 # in UTC
 MAX_BYTES = 1_000_000          # then it becomes homebound.log.1, which replaces the older one
 
 
@@ -23,7 +25,7 @@ def set_up_log(directory: Path) -> None:
     except OSError:
         return
     handler.setLevel(logging.WARNING)
-    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%dT%H:%M:%SZ")
+    formatter = logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT)
     formatter.converter = time.gmtime
     handler.setFormatter(formatter)
     logging.getLogger().addHandler(handler)

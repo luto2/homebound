@@ -14,7 +14,7 @@ from homebound.sync.token import TokenStore
 from homebound.ui import cloud as cloud_module
 from homebound.ui.cloud import CloudMenu, InviteDialog, SignInDialog, isk
 from homebound.ui.sync_manager import SyncManager
-from server_helpers import Harness
+from server_helpers import Harness, account
 from ui_helpers import make_state
 
 C5 = pick_system("C5", exclude=(HOME.id,)).id
@@ -359,7 +359,7 @@ def test_only_the_owner_and_managers_change_a_cloud_maps_scheme(cloud) -> None:
     dialog = SettingsDialog(None, bob.state)
     assert all(not card.isEnabled() and card.toolTip() == SCHEME_LOCKED for card in dialog.scheme_cards.values())
     assert all(card.isEnabled() for card in SettingsDialog(None, kira.state).scheme_cards.values())
-    bob_id = harness.api("GET", "/api/account", bob.api.token).json()["account_id"]
+    bob_id = account(harness, bob.api.token)
     harness.api("PATCH", f"/api/maps/{bob.active_map_id}/members/{bob_id}", kira.api.token, json={"role": "manager"})
     assert spin(lambda: bob.scheme_lock() == "")
     local = next(entry for entry in bob.state.settings.maps if entry != name)

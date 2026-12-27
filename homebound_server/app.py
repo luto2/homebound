@@ -5,7 +5,6 @@ import hashlib
 import html
 import inspect
 import ipaddress
-import json
 import re
 import logging
 import threading
@@ -35,12 +34,11 @@ from homebound.universe.build_static import WORMHOLE_DATA_ROUTE
 from .auth import AuthError
 from .billing import BillingError
 from .frames import EXTENSION, SharedGroup, SharedMessage, encode, next_messages, SharedFrameProtocol
-from .hub import Connection, PushGroup
+from .hub import Connection, PushGroup, log_security_event
 from .maps import MANAGE_ROLES, MapError
 from .service import Service
 
 log = logging.getLogger("homebound.server")
-security_log = logging.getLogger("homebound.security")
 INVITE_IN_PATH = re.compile(r"(/invites/)[^/]+")
 SOCKETS_PER_ACCOUNT = 5
 LOGINS_PER_MINUTE = 10
@@ -265,9 +263,9 @@ def create_app(service: Service) -> Starlette:
         return JSONResponse({"error": code, "detail": detail or code, **extra}, status)
 
     def note(event: str, request: Request | WebSocket, account_id: int | None = None, **details) -> None:
-        """Log a security event as one JSON object: who (account, network), what, where. Never a code or token."""
-        security_log.info(json.dumps({"event": event, "account": account_id, "from": network_of(request),
-                                      "path": INVITE_IN_PATH.sub(r"\1…", request.url.path[:200]), **details}))
+        """Log a security event of a request, with the network it came from. Never pass a code or token."""
+        log_security_event(event, account_id, INVITE_IN_PATH.sub(r"\1…", request.url.path[:200]),
+                           **{"from": network_of(request)}, **details)
 
     def session(request: Request) -> dict:
         """Return the session of a ``Authorization: Bearer`` request.

@@ -11,7 +11,7 @@ from conftest import HOME
 from homebound.sync.protocol import proof_state
 from homebound_server.auth import AuthError
 from homebound_server.esi import SsoCharacter, verified_claims
-from server_helpers import Harness, Socket, account, setup_map, system_op
+from server_helpers import Harness, Socket, account, security_events, setup_map, system_op
 
 
 def test_a_push_on_a_session_that_ended_is_not_applied() -> None:
@@ -127,7 +127,7 @@ def test_security_events_name_the_account_but_no_secret(caplog) -> None:
     harness.api("POST", "/api/invites/INV-SECRET/accept", "wrong-token")
     harness.api("DELETE", f"/api/maps/{map_id}/members/1", bob)
     harness.api("POST", "/api/logout", bob, json={})
-    lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    lines = security_events(caplog)
     allowed = [line for line in lines if line["event"] == "allowed"]
     assert {(line["account"], line["method"], line["path"]) for line in allowed} >= {
         (1, "POST", "/api/maps"), (1, "POST", f"/api/maps/{map_id}/invites"), (2, "POST", "/api/invites/…/accept")}
@@ -162,7 +162,7 @@ def test_refusals_on_sockets_and_devices_signed_out_are_logged(caplog) -> None:
     link.close()
     harness.api("DELETE", "/api/sessions/0000000000000000", kira)
     harness.client.get("/sso/callback?state=made-up&code=x")
-    lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    lines = security_events(caplog)
     assert [(line["event"], line["account"], line.get("code")) for line in lines] == [
         ("connected", 2, None), ("refused", 2, "read_only"), ("device_signed_out", 1, None), ("allowed", 1, None), ("sign_in_refused", None, "invalid")]
 
@@ -179,7 +179,7 @@ def test_guessed_link_codes_and_broken_edits_are_logged(caplog) -> None:
     link = Socket(harness, kira, "a" * 8, protocol=3)
     link.push(map_id, [{"e": "nonsense"}])
     link.close()
-    lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    lines = security_events(caplog)
     assert [(line["event"], line["code"]) for line in lines if line["event"] != "connected"] == [
         ("sign_in_refused", "unauthorized"), ("sign_in_refused", "invalid"), ("refused", "invalid")]
     assert "GUESSED" not in caplog.text

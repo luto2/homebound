@@ -239,7 +239,7 @@ def run(seed: int, count: int, limits: bool = False) -> tuple[int, list[str], li
     from homebound_server.__main__ import UVICORN_OPTIONS
     from homebound_server.app import create_app
     from homebound_server.hub import TokenBucket
-    from server_helpers import Harness, free_port, run_app, setup_map, system_op
+    from server_helpers import Harness, account, free_port, run_app, setup_map, system_op
     if not limits:
         TokenBucket.delay = lambda bucket: 0.0                         # type: ignore[method-assign]
     logging.disable(logging.NOTSET)
@@ -257,7 +257,7 @@ def run(seed: int, count: int, limits: bool = False) -> tuple[int, list[str], li
     before = rows_of(harness, others_map)
     systems = [HOME.id, *[each.id for each in UNIVERSE.all_systems() if each.wormhole_space and each.id != HOME.id][:12]]
     tokens = dict(zip(SENDERS, (owner, editor, viewer, stranger), strict=True))
-    accounts = {name: harness.api("GET", "/api/account", token).json()["account_id"] for name, token in tokens.items()}
+    accounts = {name: account(harness, token) for name, token in tokens.items()}
     characters = dict(zip(SENDERS, (91000001, 91000002, 91000010, 91000011), strict=True))
     generators = {name: Generator(random.Random(seed * 10 + index), [map_id, others_map], systems, str(index + 1) * 8,
                                   characters[name]) for index, name in enumerate(SENDERS)}

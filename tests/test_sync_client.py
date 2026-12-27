@@ -12,7 +12,7 @@ from homebound.mapping.signature_parser import merge_signatures, parse_scanner_t
 from homebound.sync.engine import SyncEngine
 from homebound.sync.hlc import HybridClock
 from homebound.sync.local import LocalReplica
-from server_helpers import Harness
+from server_helpers import Harness, account
 
 C5 = pick_system("C5", exclude=(HOME.id,)).id
 C3 = pick_system("C3").id
@@ -373,7 +373,7 @@ def test_a_refused_edit_goes_away_although_the_connection_ended_before_the_snaps
 def test_a_viewer_edit_is_reverted(pair) -> None:
     """After a demotion to viewer, Bob's edit is refused and undone locally."""
     harness, kira, bob = pair
-    bob_id = harness.api("GET", "/api/account", bob.token).json()["account_id"]
+    bob_id = account(harness, bob.token)
     harness.api("PATCH", f"/api/maps/{kira.replica.map_id}/members/{bob_id}", kira.token, json={"role": "viewer"})
     pump_all(kira, bob)
     assert bob.engine.info(bob.replica.map_id).role == "viewer"
@@ -386,7 +386,7 @@ def test_a_viewer_edit_is_reverted(pair) -> None:
 def test_kicked_members_keep_a_local_map(pair) -> None:
     """Removing Bob unlinks his copy; it keeps its data and stays editable."""
     harness, kira, bob = pair
-    bob_id = harness.api("GET", "/api/account", bob.token).json()["account_id"]
+    bob_id = account(harness, bob.token)
     harness.api("DELETE", f"/api/maps/{kira.replica.map_id}/members/{bob_id}", kira.token)
     pump_all(kira, bob)
     assert bob.unlinked == ["not_member"] and bob.replica.map_id is None

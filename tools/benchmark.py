@@ -364,6 +364,7 @@ class Role:
 
 def write_logs(folder: Path, old: int) -> Path:
     """Write ``old`` finished chat logs and the jumper's current one; return the current one."""
+    from conftest import write_log
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
 
@@ -372,7 +373,7 @@ def write_logs(folder: Path, old: int) -> Path:
         text = (f"\n\n      Channel ID:      local\n      Channel Name:    Local\n      Listener:        Pilot {character_id}\n"
                 f"      Session started: {started:%Y.%m.%d %H:%M:%S}\n\n"
                 f"[ {started:%Y.%m.%d %H:%M:%S} ] EVE System > Channel changed to Local : {HOME_NAME}\n")
-        path.write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+        write_log(path, text)
         return path
     for number in range(old):
         write(JUMPER + number % 5 * 10, now - timedelta(hours=2 + number))

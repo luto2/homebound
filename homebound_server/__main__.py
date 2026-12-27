@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Any
 
+from homebound.platform.log import LOG_DATE_FORMAT, LOG_FORMAT
 from homebound.sync.protocol import MAX_MESSAGE_BYTES
 
 from .app import INVITE_IN_PATH
@@ -30,8 +31,7 @@ class HideQuery(logging.Filter):
 def set_up_logging() -> None:
     """Log to stderr, without the secrets that sit in URLs."""
     logging.Formatter.converter = time.gmtime
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        datefmt="%Y-%m-%dT%H:%M:%SZ")
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
     logging.getLogger("httpx").setLevel(logging.WARNING)      # at INFO it logs each URL, the Discord webhook's too
     logging.getLogger("uvicorn.access").addFilter(HideQuery())
 

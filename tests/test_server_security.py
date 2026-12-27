@@ -14,7 +14,7 @@ from conftest import HOME
 from homebound.sync.hlc import format_hlc
 from homebound.sync.protocol import MAX_MESSAGE_BYTES
 from homebound_server.__main__ import HideQuery, set_up_logging
-from server_helpers import Harness, Socket, setup_map, system_op
+from server_helpers import Harness, Socket, account, setup_map, system_op
 
 A, B = "aaaaaaaa", "bbbbbbbb"
 KIRA, BOB, ALT = 91000001, 91000002, 91000003
@@ -146,7 +146,7 @@ def test_a_sold_character_gives_the_seller_nothing(harness) -> None:
     token = harness.login(KIRA, "Kira")
     link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
     token = harness.login(ALT, "Alt", link=link, token=token)
-    account_id = harness.api("GET", "/api/account", token).json()["account_id"]
+    account_id = account(harness, token)
     harness.eve.corps[ALT] = 1000044                                # sold: through an NPC corp ...
     assert harness.service.poll_affiliations()["flagged"] == [ALT]
     harness.eve.corps[ALT] = 98000777                               # ... into the buyer's
@@ -167,7 +167,7 @@ def test_a_login_that_overlaps_the_corp_check_does_not_hide_a_sale(harness) -> N
     token = harness.login(KIRA, "Kira")
     link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
     token = harness.login(ALT, "Alt", link=link, token=token)
-    account_id = harness.api("GET", "/api/account", token).json()["account_id"]
+    account_id = account(harness, token)
     harness.eve.corps[ALT] = 1000044
     code = harness.login_code(KIRA, "Kira")
     assert harness.service.poll_affiliations()["flagged"] == [ALT]

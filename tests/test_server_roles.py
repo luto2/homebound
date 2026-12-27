@@ -8,7 +8,7 @@ from starlette.routing import Route
 
 from conftest import HOME
 from homebound_server.esi import SsoCharacter
-from server_helpers import Harness, Socket, system_op
+from server_helpers import Harness, Socket, account, system_op
 
 USERS = ("owner", "manager", "editor", "viewer", "removed", "stranger", "suspended", "nobody")
 MEMBERS, MANAGERS = {"owner", "manager", "editor", "viewer"}, {"owner", "manager"}
@@ -53,14 +53,14 @@ class World:
         self.harness = harness = Harness()
         self.tokens = {name: self.sign_in(char_id, name.title()) for name, char_id in CHARACTERS.items()}
         self.tokens["nobody"] = "not-a-token"
-        self.accounts = {name: harness.api("GET", "/api/account", self.tokens[name]).json()["account_id"]
+        self.accounts = {name: account(harness, self.tokens[name])
                          for name in CHARACTERS}
         harness.credit(self.tokens["owner"], 1e10)
         self.map_id = harness.make_map(self.tokens["owner"], [system_op(HOME.id, 1, "aaaaaaaa", notes="secret")])
         for name in ("manager", "editor", "viewer", "removed", "suspended"):
             self.add(name, "editor" if name in ("removed", "suspended") else name)
         self.target = self.sign_in(91000900, "Target")
-        self.accounts["target"] = harness.api("GET", "/api/account", self.target).json()["account_id"]
+        self.accounts["target"] = account(harness, self.target)
         self.tokens["target"] = self.target
         self.add("target", "editor")
         self.invite = self.new_invite("viewer")
@@ -125,7 +125,7 @@ def test_other_peoples_things_stay_theirs() -> None:
     harness, owner = world.harness, world.tokens["owner"]
     assert harness.api("DELETE", world.path("/api/sessions/{session}"), owner).json() == {"revoked": 0}
     assert harness.api("DELETE", world.path("/api/account/characters/{char_id:int}"), owner).status_code == 400
-    assert harness.api("GET", "/api/account", world.target).json()["account_id"] == world.accounts["target"]
+    assert account(harness, world.target) == world.accounts["target"]
     export = harness.api("GET", "/api/account/export", world.tokens["stranger"]).text
     assert "secret" not in export and world.map_id not in export
 

@@ -1,5 +1,4 @@
 """Rights that ended stay ended: old invites and access lists."""
-import json
 import threading
 from datetime import timedelta
 
@@ -11,7 +10,7 @@ from homebound_server import app as app_module
 from homebound_server.auth import AuthError
 from homebound_server.db import iso, utc_now
 from homebound_server.hub import Connection
-from server_helpers import Harness, Socket, account, setup_map
+from server_helpers import Harness, Socket, account, security_events, setup_map
 
 
 def invite(harness, map_id, token, role="editor", uses=5) -> str:
@@ -153,7 +152,7 @@ def test_presence_for_a_character_of_someone_else_is_logged(caplog) -> None:
     link.send({"t": "presence", "map": map_id, "char_id": 91000001, "system_id": HOME.id})
     assert link.until("error")["code"] == "forbidden"
     link.close()
-    assert ['"code": "forbidden"' in record.getMessage() for record in caplog.records if record.name == "homebound.security"] == [True]
+    assert [event["code"] for event in security_events(caplog)] == ["forbidden"]
 
 
 def test_a_new_ceo_ends_the_old_ones_invites_for_managers() -> None:
@@ -217,8 +216,7 @@ def test_broken_requests_and_messages_are_logged(caplog) -> None:
     link = Socket(harness, kira, "a" * 8)
 
     def codes() -> list[str]:
-        found = [event["code"] for record in caplog.records if record.name == "homebound.security"
-                 and "code" in (event := json.loads(record.getMessage()))]
+        found = [event["code"] for event in security_events(caplog) if "code" in event]
         caplog.clear()
         return found
     codes()
@@ -245,7 +243,7 @@ def test_leaving_for_good_is_logged(caplog) -> None:
     assert harness.api("DELETE", "/api/account/characters/91000003", kira).status_code == 200
     kira = harness.login(91000001, "Kira")
     assert harness.api("POST", "/api/account/delete", kira, json={"confirm": "DELETE"}).status_code == 200
-    events = [json.loads(record.getMessage())["event"] for record in caplog.records if record.name == "homebound.security"]
+    events = [event["event"] for event in security_events(caplog)]
     assert events == ["character_removed", "allowed", "signed_in_at_eve", "signed_in", "account_deleted", "allowed"]
 
 
@@ -409,7 +407,7 @@ def test_other_requests_that_break_a_rule_are_logged(caplog) -> None:
     link.send({"t": "ping", "id": "x" * (app_module.MAX_HELLO_BYTES + 1)})
     link.until("error")
     link.close()
-    events = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    events = security_events(caplog)
     assert [(event["event"], event["code"]) for event in events if event["event"] != "connected"] == [("refused", "invalid")] * 3
 
 
@@ -421,7 +419,7 @@ def test_opening_a_map_is_logged(caplog) -> None:
     caplog.set_level("INFO", "homebound.security")
     link.join(map_id)
     link.close()
-    events = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    events = security_events(caplog)
     assert [(event["event"], event["account"], event.get("map")) for event in events if event["event"] != "allowed"] == [
         ("joined", account(harness, bob), map_id)]
 

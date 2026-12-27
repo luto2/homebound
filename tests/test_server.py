@@ -10,7 +10,7 @@ from homebound.universe import build_static
 from homebound_server.billing import map_price, monthly_total
 from homebound_server.config import Config
 from homebound_server.db import iso, parse_iso, utc_now
-from server_helpers import Harness, Socket, setup_map, system_op
+from server_helpers import Harness, Socket, account, setup_map, system_op
 
 A, B = "aaaaaaaa", "bbbbbbbb"
 C5 = pick_system("C5", exclude=(HOME.id,)).id
@@ -168,7 +168,7 @@ def test_viewers_and_web_views_cant_push_and_home_is_owner_only(harness) -> None
     scheme = {"e": "setting", "k": "naming_scheme", "f": {"value": "a2a"}, "hlc": format_hlc(20, 1), "c": B}
     refused = socket.push(map_id, [scheme])
     assert (refused["code"], refused["detail"]) == ("forbidden", "Only the owner or a manager can change the naming scheme.")
-    bob_id = harness.api("GET", "/api/account", bob).json()["account_id"]
+    bob_id = account(harness, bob)
     assert harness.api("PATCH", f"/api/maps/{map_id}/members/{bob_id}", kira, json={"role": "viewer"}).status_code == 200
     status = socket.until("status")
     assert status["role"] == "viewer"
@@ -187,7 +187,7 @@ def test_a_removed_member_is_told_and_can_rejoin_no_more(harness) -> None:
     map_id, kira, bob = setup_map(harness)
     socket = Socket(harness, bob, B)
     socket.join(map_id)
-    bob_id = harness.api("GET", "/api/account", bob).json()["account_id"]
+    bob_id = account(harness, bob)
     harness.api("DELETE", f"/api/maps/{map_id}/members/{bob_id}", kira)
     assert socket.until("error")["code"] == "not_member"
     socket.send({"t": "join", "id": 9, "map": map_id, "last_seq": 0})
@@ -231,7 +231,7 @@ def test_hello_checks(harness) -> None:
 def test_managers_invite_but_cant_make_managers(harness) -> None:
     """A manager invites editors; making managers is owner-only."""
     map_id, kira, bob = setup_map(harness)
-    bob_id = harness.api("GET", "/api/account", bob).json()["account_id"]
+    bob_id = account(harness, bob)
     harness.api("PATCH", f"/api/maps/{map_id}/members/{bob_id}", kira, json={"role": "manager"})
     assert harness.api("POST", f"/api/maps/{map_id}/invites", bob, json={"role": "editor"}).status_code == 200
     assert harness.api("POST", f"/api/maps/{map_id}/invites", bob, json={"role": "manager"}).status_code == 403
@@ -242,7 +242,7 @@ def test_managers_invite_but_cant_make_managers(harness) -> None:
 def test_the_owner_and_managers_change_the_naming_scheme(harness) -> None:
     """The scheme is a map admin's setting: a manager's and the owner's changes go through and reach the others."""
     map_id, kira, bob = setup_map(harness)
-    bob_id = harness.api("GET", "/api/account", bob).json()["account_id"]
+    bob_id = account(harness, bob)
     harness.api("PATCH", f"/api/maps/{map_id}/members/{bob_id}", kira, json={"role": "manager"})
     owner, manager = Socket(harness, kira, A), Socket(harness, bob, B)
     owner.join(map_id)
@@ -259,8 +259,8 @@ def test_the_owner_and_managers_change_the_naming_scheme(harness) -> None:
 def test_the_longest_standing_manager_takes_over_and_pays(harness) -> None:
     """When the owner leaves, the oldest manager owns the map and the bill moves to them."""
     map_id, kira, bob = setup_map(harness)
-    kira_id = harness.api("GET", "/api/account", kira).json()["account_id"]
-    bob_id = harness.api("GET", "/api/account", bob).json()["account_id"]
+    kira_id = account(harness, kira)
+    bob_id = account(harness, bob)
     harness.api("PATCH", f"/api/maps/{map_id}/members/{bob_id}", kira, json={"role": "manager"})
     harness.api("DELETE", f"/api/maps/{map_id}/members/{kira_id}", kira)
     assert harness.service.maps.role(map_id, bob_id) == "owner"
@@ -652,7 +652,7 @@ def test_account_export_and_delete(harness) -> None:
     assert harness.api("POST", "/api/account/delete", kira, json={}).status_code == 400
     assert harness.api("POST", "/api/account/delete", kira, json={"confirm": "DELETE"}).status_code == 200
     assert harness.api("GET", "/api/account", kira).status_code == 401
-    bob_id = harness.api("GET", "/api/account", bob).json()["account_id"]
+    bob_id = account(harness, bob)
     assert harness.service.maps.role(map_id, bob_id) == "owner"
 
 
@@ -821,7 +821,7 @@ def posted(harness: Harness) -> list[dict]:
 def test_webhook_messages_have_names_isk_and_admin_hints(harness) -> None:
     """Unknown senders are named through ESI; accounts show their characters; amounts are ISK."""
     kira = harness.login(91000001, "Kira")
-    account_id = harness.api("GET", "/api/account", kira).json()["account_id"]
+    account_id = account(harness, kira)
     harness.eve.known_names[99999998] = "Random Pilot"
     harness.eve.journal = [{"id": 3, "ref_type": "player_donation", "first_party_id": 99999998, "amount": 10e6,
                             "reason": "hi"}]
@@ -955,7 +955,7 @@ def test_deleted_accounts_are_purged_after_12_months(harness) -> None:
     """Payment records, receipts and the account row go 12 months after deletion; trial records stay."""
     kira = harness.login(91000001, "Kira")
     bob = harness.login(91000002, "Bob")
-    kira_id = harness.api("GET", "/api/account", kira).json()["account_id"]
+    kira_id = account(harness, kira)
     harness.api("POST", "/api/maps", kira, json={"name": "Trial", "client_id": A, "ops": []})   # starts the trial
     harness.eve.journal = [
         {"id": 1, "ref_type": "player_donation", "first_party_id": 91000001, "amount": 1e6},

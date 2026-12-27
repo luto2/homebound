@@ -1,4 +1,5 @@
 """An in-process sync server with fake EVE, and helpers to log in and talk to it (plan §18)."""
+import json
 import socket
 import threading
 import time
@@ -63,7 +64,7 @@ class Harness:
 
     def credit(self, token: str, isk: float) -> None:
         """Put ISK on the account behind a token, as a wallet donation would."""
-        account_id = self.api("GET", "/api/account", token).json()["account_id"]
+        account_id = account(self, token)
         payer = self.service.maps.payer_for_account(account_id)
         self.service.billing.credit(payer, isk)
 
@@ -130,6 +131,11 @@ class Socket:
 def account(harness: Harness, token: str) -> int:
     """Return a token's account."""
     return harness.api("GET", "/api/account", token).json()["account_id"]
+
+
+def security_events(caplog) -> list[dict]:
+    """Return what the server's security log got so far."""
+    return [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
 
 
 def setup_map(harness: Harness, isk: float = 1e9, role: str = "editor"):
