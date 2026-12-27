@@ -103,6 +103,7 @@ case "$tag" in
 esac
 # An annotated tag's ^{} line is its commit; a lightweight tag has only the plain line.
 remote=$(git -C "$REPO" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" 2>/dev/null |
+    awk -v tag="refs/tags/$tag" '$2 == tag || $2 == tag "^{}"' |       # ls-remote also takes names that only end like it
     sort -k2 | tail -n 1 | cut -f1)
 if [ -z "$remote" ]; then
     echo "tag $tag not found on origin; trying again next run"
