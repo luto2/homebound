@@ -84,19 +84,20 @@ class Corps:
         Raises:
             MapError: ``forbidden`` if the switch is off or the account isn't allowed, ``full`` at the seat limit.
         """
-        the_map = self.maps.map(map_id)
-        corp_id = self.corp_of_map(map_id)
-        if not the_map or corp_id is None or not the_map["corp_join"]:
-            raise MapError("forbidden", "This map can't be joined without an invite.")
-        if not self.access.allows(map_id, account_id):
-            raise MapError("forbidden", "None of your characters is in this corporation or on the map's access list.")
-        role = self.maps.role(map_id, account_id)
-        if role is not None:
-            return role
-        if the_map["seat_limit"] is not None and self.maps.seats(map_id) >= the_map["seat_limit"]:
-            raise MapError("full", "This map is full.")
-        self.db.execute("INSERT INTO members (map_id, account_id, role, joined_at, via_corp) VALUES (?,?,?,?,1)",
-                        (map_id, account_id, "viewer", iso(utc_now())))
+        with self.db.transaction():
+            the_map = self.maps.map(map_id)
+            corp_id = self.corp_of_map(map_id)
+            if not the_map or corp_id is None or not the_map["corp_join"]:
+                raise MapError("forbidden", "This map can't be joined without an invite.")
+            if not self.access.allows(map_id, account_id):
+                raise MapError("forbidden", "None of your characters is in this corporation or on the map's access list.")
+            role = self.maps.role(map_id, account_id)
+            if role is not None:
+                return role
+            if the_map["seat_limit"] is not None and self.maps.seats(map_id) >= the_map["seat_limit"]:
+                raise MapError("full", "This map is full.")
+            self.db.execute("INSERT INTO members (map_id, account_id, role, joined_at, via_corp) VALUES (?,?,?,?,1)",
+                            (map_id, account_id, "viewer", iso(utc_now())))
         self.maps.on_change(map_id, [])
         return "viewer"
 
@@ -126,17 +127,23 @@ class Corps:
         return result
 
     def apply_ceo(self, corp_id: int) -> None:
-        """Make the CEO's account the owner of the corp's maps; the previous owner stays as a manager."""
+        """Make the CEO's account the owner of the corp's maps; the previous owner stays as a manager.
+
+        One who had joined as a viewer and inherited the map is a viewer again.
+        """
         ceo = self.ceo(corp_id)
         ceo_account = self.db.value(f"SELECT account_id FROM characters WHERE char_id=? AND char_id {NOT_QUARANTINED}",
                                     (ceo,)) if ceo else None
         for map_id in self.corp_map_ids().get(corp_id, []):
-            owner = self.db.value("SELECT account_id FROM members WHERE map_id=? AND role='owner'", (map_id,))
-            if owner == ceo_account:
-                continue
             with self.db.transaction():
+                owner = self.db.value("SELECT account_id FROM members WHERE map_id=? AND role='owner'", (map_id,))
+                if owner == ceo_account:
+                    continue
                 if owner is not None:
-                    self.db.execute("UPDATE members SET role='manager' WHERE map_id=? AND account_id=?", (map_id, owner))
+                    # who joined by the corp switch and only got the map because its owner left is a viewer again
+                    self.db.execute("UPDATE members SET role=CASE WHEN via_corp THEN 'viewer' ELSE 'manager' END "
+                                    "WHERE map_id=? AND account_id=?", (map_id, owner))
+                    self.maps.end_invites(map_id, above="editor")      # only an owner may make managers
                 if ceo_account is not None:
                     if self.maps.role(map_id, ceo_account) is None:
                         self.db.execute("INSERT INTO members (map_id, account_id, role, joined_at) VALUES (?,?,?,?)",

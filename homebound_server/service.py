@@ -291,16 +291,27 @@ class Service:
         self.billing.settle(payer_id)
         return {"map_id": map_id, "seq": seq, "billing": how}
 
-    def add_access(self, map_id: str, by: int, kind: str, value: str) -> dict:
-        """Add an alliance, corp or character to a map's access list, by exact name or ID.
+    def add_access(self, map_id: str, by: int, kind: str, subject_id: int, name: str | None) -> dict:
+        """Add an alliance, corp or character that :meth:`find_subject` found to a map's access list.
 
         Returns:
             ``{"entry", "removed"}``: the entry added and how many members lost their seat.
 
         Raises:
-            MapError: ``invalid`` for an unknown name, plus the rules of :meth:`Access.add`.
+            MapError: By the rules of :meth:`Access.add`.
         """
-        self.maps.require_role(map_id, by, ("owner", "manager"))
+        removed = self.access.add(map_id, by, kind, subject_id, name)
+        return {"entry": {"kind": kind, "id": subject_id, "name": name}, "removed": len(removed)}
+
+    def find_subject(self, kind: str, value: str) -> tuple[int, str | None]:
+        """Ask EVE for an alliance, corp or character by exact name or ID; can take seconds, so not on the event loop.
+
+        Returns:
+            Its ID and name.
+
+        Raises:
+            MapError: ``invalid`` for an unknown name or a number that can't be an ID, ``unavailable`` without an answer.
+        """
         labels = {"alliance": ("alliances", "alliance"), "corp": ("corporations", "corporation"),
                   "char": ("characters", "character")}
         if kind not in labels:
@@ -309,8 +320,10 @@ class Service:
         if not value or len(value) > 100:
             raise MapError("invalid", "Give a name or an ID.")
         try:
-            if value.isdigit():
+            if value.isdecimal():
                 subject_id = int(value)
+                if not 0 < subject_id < 2**63:
+                    raise MapError("invalid", "That isn't an ID.")
                 name = self.eve.names([subject_id]).get(subject_id)
             else:
                 key, label = labels[kind]
@@ -324,8 +337,7 @@ class Service:
         except Exception as error:      # noqa: BLE001 - ESI down
             log.warning("name lookup failed: %s", error)
             raise MapError("unavailable", "EVE's name lookup isn't answering. Try again, or give the ID.") from error
-        removed = self.access.add(map_id, by, kind, subject_id, name)
-        return {"entry": {"kind": kind, "id": subject_id, "name": name}, "removed": len(removed)}
+        return subject_id, name
 
     def accept_invite(self, code: str, account_id: int) -> dict:
         """Join a map with an invite; corp maps make room, trials stay at 3 seats."""

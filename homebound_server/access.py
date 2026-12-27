@@ -84,14 +84,16 @@ class Access:
         Raises:
             MapError: ``invalid`` for a bad kind or a full list, ``forbidden`` for other roles.
         """
-        self.maps.require_role(map_id, by, MANAGE_ROLES)
-        if kind not in KINDS or subject_id <= 0:
-            raise MapError("invalid", "An access entry is an alliance, corp or character.")
-        if len(self.entries(map_id)) >= MAX_ENTRIES:
-            raise MapError("invalid", f"At most {MAX_ENTRIES} access entries per map.")
-        self.db.execute("INSERT INTO map_access (map_id, kind, subject_id, name, added_by, added_at) "
-                        "VALUES (?,?,?,?,?,?) ON CONFLICT (map_id, kind, subject_id) DO UPDATE SET name=excluded.name",
-                        (map_id, kind, subject_id, name, by, iso(utc_now())))
+        with self.db.transaction():
+            role = self.maps.require_role(map_id, by, MANAGE_ROLES)
+            if kind not in KINDS or subject_id <= 0:
+                raise MapError("invalid", "An access entry is an alliance, corp or character.")
+            if len(self.entries(map_id)) >= MAX_ENTRIES:
+                raise MapError("invalid", f"At most {MAX_ENTRIES} access entries per map.")
+            self.db.execute("INSERT INTO map_access (map_id, kind, subject_id, name, added_by, added_at) "
+                            "VALUES (?,?,?,?,?,?) ON CONFLICT (map_id, kind, subject_id) DO UPDATE SET name=excluded.name",
+                            (map_id, kind, subject_id, name, by, iso(utc_now())))
+            self._require_managers_stay(map_id, role)
         return self.remove_unallowed(map_id)
 
     def remove(self, map_id: str, by: int, kind: str, subject_id: int) -> list[int]:
@@ -100,9 +102,30 @@ class Access:
         Returns:
             The accounts taken off the map because they no longer match.
         """
-        self.maps.require_role(map_id, by, MANAGE_ROLES)
-        self.db.execute("DELETE FROM map_access WHERE map_id=? AND kind=? AND subject_id=?", (map_id, kind, subject_id))
+        with self.db.transaction():
+            role = self.maps.require_role(map_id, by, MANAGE_ROLES)
+            self.db.execute("DELETE FROM map_access WHERE map_id=? AND kind=? AND subject_id=?", (map_id, kind, subject_id))
+            self._require_managers_stay(map_id, role)
         return self.remove_unallowed(map_id)
+
+    def _require_managers_stay(self, map_id: str, role: str) -> None:
+        """Refuse a manager's change of the list that would take a manager off the map: only the owner may do that.
+
+        Raises:
+            MapError: ``forbidden``; the transaction around the change then undoes it.
+        """
+        if role != "owner" and any(self.maps.role(map_id, account_id) == "manager"
+                                   for account_id in self._unallowed(map_id)):
+            raise MapError("forbidden", "That would take a manager off the map. Only the owner can do that.")
+
+    def _unallowed(self, map_id: str) -> list[int]:
+        """Return the members, except the owner, who don't match a map's access rules."""
+        allowed = self.allowed_owners(map_id)
+        if allowed is None:
+            return []
+        return [member["account_id"] for member in
+                self.db.all("SELECT account_id FROM members WHERE map_id=? AND role != 'owner'", (map_id,))
+                if not allowed & account_owners(self.db, member["account_id"])]
 
     def remove_unallowed(self, map_id: str | None = None) -> list:
         """Take members who don't match off one map, or off every restricted map (the owner stays).
@@ -113,14 +136,12 @@ class Access:
         map_ids = [map_id] if map_id else [row["id"] for row in self.db.all("SELECT id FROM maps WHERE deleted_at IS NULL")]
         removed: list[int | tuple[str, int]] = []
         for each in map_ids:
-            allowed = self.allowed_owners(each)
-            if allowed is None:
-                continue
-            gone = [member["account_id"] for member in
-                    self.db.all("SELECT account_id FROM members WHERE map_id=? AND role != 'owner'", (each,))
-                    if not allowed & account_owners(self.db, member["account_id"])]
-            for account_id in gone:
-                self.db.execute("DELETE FROM members WHERE map_id=? AND account_id=?", (each, account_id))
+            with self.db.transaction():             # nobody becomes the owner in between
+                gone = self._unallowed(each)
+                if any(self.maps.role(each, account_id) == "manager" for account_id in gone):
+                    self.maps.end_invites(each)         # they know the codes
+                for account_id in gone:
+                    self.db.execute("DELETE FROM members WHERE map_id=? AND account_id=?", (each, account_id))
             if gone:
                 self.maps.on_change(each, gone)
             removed += gone if map_id else [(each, account_id) for account_id in gone]

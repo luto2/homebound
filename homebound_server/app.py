@@ -507,8 +507,14 @@ def create_app(service: Service) -> Starlette:
         client_id = require_type(body.get("client_id", ""), str, "client_id")
         if not CLIENT_ID.fullmatch(client_id):
             raise MapError("invalid", "bad client_id")
-        return service.create_map(current["account_id"], client_id, str(body.get("name", "")),
-                                  body.get("char_id"), bool(body.get("corp")), body.get("ops") or [])
+        return service.create_map(current["account_id"], client_id, require_type(body.get("name", ""), str, "name"),
+                                  require_integer(body.get("char_id"), "char_id", optional=True),
+                                  given(body, "corp", False), given(body, "ops", []))
+
+    def invites_for(map_id: str, role: str | None) -> list[dict]:
+        """Return the open invites a role may see: a manager none that make managers, which only the owner may do."""
+        return [invite for invite in service.maps.invites(map_id)
+                if role == "owner" or (role == "manager" and invite["role"] != "manager")]
 
     def map_get(request, current, body):
         map_id = request.path_params["map_id"]
@@ -518,8 +524,7 @@ def create_app(service: Service) -> Starlette:
                 "access": service.access.entries(map_id), "restricted": service.access.is_restricted(map_id),
                 "members": service.maps.members(map_id), "role": service.maps.role(map_id, current["account_id"]),
                 "status": service.billing.status(map_id, current["account_id"]),
-                "invites": service.maps.invites(map_id) if service.maps.role(map_id, current["account_id"])
-                in ("owner", "manager") else []}
+                "invites": invites_for(map_id, service.maps.role(map_id, current["account_id"]))}
 
     def map_delete(request, current, body):
         map_id = request.path_params["map_id"]
@@ -564,9 +569,13 @@ def create_app(service: Service) -> Starlette:
                                require_integer(body.get("seat_limit"), "seat_limit", optional=True))
         return {"ok": True}
 
-    def access_add(request, current, body):
-        return service.add_access(request.path_params["map_id"], current["account_id"], str(body.get("kind", "")),
-                                  str(body.get("value", "")))
+    async def access_add(request, current, body):
+        map_id, kind = request.path_params["map_id"], require_type(body.get("kind", ""), str, "kind")
+        service.maps.require_role(map_id, current["account_id"], MANAGE_ROLES)
+        # EVE may take seconds to answer, and everyone else's edits must not wait for that
+        subject_id, name = await asyncio.get_running_loop().run_in_executor(
+            lookups, service.find_subject, kind, require_type(body.get("value", ""), str, "value"))
+        return service.add_access(map_id, current["account_id"], kind, subject_id, name)
 
     def access_delete(request, current, body):
         removed = service.access.remove(request.path_params["map_id"], current["account_id"],

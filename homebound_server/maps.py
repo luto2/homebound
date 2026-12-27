@@ -185,6 +185,16 @@ class Maps:
         self.require_role(map_id, by, MANAGE_ROLES)
         return self.db.execute("DELETE FROM invites WHERE map_id=? AND code=?", (map_id, code)).rowcount > 0
 
+    def end_invites(self, map_id: str, above: str | None = None) -> None:
+        """Delete a map's open invites, because someone who may know the codes lost rights on it.
+
+        Args:
+            map_id: The map.
+            above: Only the invites for a higher role than this one; None: all of them.
+        """
+        for role in ROLES[:ROLES.index(above)] if above else ROLES:
+            self.db.execute("DELETE FROM invites WHERE map_id=? AND role=?", (map_id, role))
+
     def accept_invite(self, code: str, account_id: int, make_room: Callable[[str], object] | None = None) -> dict:
         """Join a map with an invite code.
 
@@ -230,17 +240,20 @@ class Maps:
         Raises:
             MapError: ``forbidden``, ``not_member`` or ``invalid``.
         """
-        my_role = self.require_role(map_id, by, MANAGE_ROLES)
-        if role not in ("manager", "editor", "viewer"):
-            raise MapError("invalid", "The role must be manager, editor or viewer.")
-        target = self.role(map_id, account_id)
-        if target is None:
-            raise MapError("not_member", "That account isn't a member.")
-        if target == "owner":
-            raise MapError("forbidden", "The owner's role can't be changed.")
-        if my_role == "manager" and (role == "manager" or target == "manager"):
-            raise MapError("forbidden", "Managers can't promote to manager or change other managers.")
-        self.db.execute("UPDATE members SET role=? WHERE map_id=? AND account_id=?", (role, map_id, account_id))
+        with self.db.transaction():                 # the owner can change in another thread
+            my_role = self.require_role(map_id, by, MANAGE_ROLES)
+            if role not in ("manager", "editor", "viewer"):
+                raise MapError("invalid", "The role must be manager, editor or viewer.")
+            target = self.role(map_id, account_id)
+            if target is None:
+                raise MapError("not_member", "That account isn't a member.")
+            if target == "owner":
+                raise MapError("forbidden", "The owner's role can't be changed.")
+            if my_role == "manager" and (role == "manager" or target == "manager"):
+                raise MapError("forbidden", "Managers can't promote to manager or change other managers.")
+            self.db.execute("UPDATE members SET role=? WHERE map_id=? AND account_id=?", (role, map_id, account_id))
+            if ROLES.index(role) > ROLES.index(target):
+                self.end_invites(map_id, above=role)
         self.on_change(map_id, [])
 
     def remove_member(self, map_id: str, by: int, account_id: int) -> None:
@@ -254,22 +267,26 @@ class Maps:
                 raise MapError("not_member", "You are not a member of this map.")
             self.leave(map_id, account_id)
             return
-        my_role = self.require_role(map_id, by, MANAGE_ROLES)
-        target = self.role(map_id, account_id)
-        if target is None:
-            raise MapError("not_member", "That account isn't a member.")
-        if target == "owner" or (my_role == "manager" and target == "manager"):
-            raise MapError("forbidden", "You can't remove that member.")
-        self.db.execute("DELETE FROM members WHERE map_id=? AND account_id=?", (map_id, account_id))
+        with self.db.transaction():                 # as in set_role
+            my_role = self.require_role(map_id, by, MANAGE_ROLES)
+            target = self.role(map_id, account_id)
+            if target is None:
+                raise MapError("not_member", "That account isn't a member.")
+            if target == "owner" or (my_role == "manager" and target == "manager"):
+                raise MapError("forbidden", "You can't remove that member.")
+            self.db.execute("DELETE FROM members WHERE map_id=? AND account_id=?", (map_id, account_id))
+            self.end_invites(map_id)
         self.on_change(map_id, [account_id])
 
     def leave(self, map_id: str, account_id: int) -> None:
         """Take an account off a map; an owner hands over first (§5 "Owner transfer")."""
-        role = self.role(map_id, account_id)
-        if role is None:
-            return
         with self.db.transaction():
+            role = self.role(map_id, account_id)
+            if role is None:
+                return
             self.db.execute("DELETE FROM members WHERE map_id=? AND account_id=?", (map_id, account_id))
+            if role in MANAGE_ROLES:
+                self.end_invites(map_id)
             if role == "owner":
                 self.transfer_owner(map_id)
         self.on_change(map_id, [account_id])
