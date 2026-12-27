@@ -18,6 +18,7 @@
 | Look at the sync protocol | [`docs/plans/done/sync-protocol.md`](plans/done/sync-protocol.md) |
 | Read the legal texts (German is binding) | [`docs/legal/`](legal/) |
 | Test a build by hand | [`docs/testing/`](testing/windows.md) |
+| Report a security problem, or see how Homebound handles security | [`SECURITY.md`](../SECURITY.md), [`docs/security/`](security/README.md) |
 | Read an old audit or crash analysis | [`docs/investigations/`](investigations/) (dated, archived) |
 | Look up how the UI should look | Quantum Works Design: the private submodule `design/qwd/` (Homebound's part is `design/qwd/projects/homebound/`), or design.luthopian.de |
 | Build or ship a package | [`packaging/README.md`](../packaging/README.md) |
@@ -56,6 +57,7 @@ User pages use the same block; "Audience" there is "players using Homebound". Pl
 | Where a feature lives (new or moved module, renamed symbol) | `docs/code-map.md` |
 | How the parts talk to each other (client, server, sync, SDE, overlay) | `docs/architecture.md` |
 | The sync protocol | `docs/plans/done/sync-protocol.md` and the protocol number in `docs/architecture.md` |
+| A limit, role, key, outside service or security log event | `docs/security/controls.md`; `threat-model.md` for a new part or boundary |
 | Build, packaging or install | the `packaging/` READMEs, `docs/user/install.md` |
 | Server deploy or operations | `homebound_server/CLAUDE.md` and the hosting plan; secrets never, notes in `docs/private/` |
 | Finishing a plan | the steps in [`docs/plans/README.md`](plans/README.md) (status line, `git mv` to `done/`, fix links, move the row) and the item in `TODO.md` |

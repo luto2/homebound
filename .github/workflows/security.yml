@@ -1,0 +1,24 @@
+name: security
+
+# Known holes in the libraries we ship (pip-audit on uv.lock) and risky patterns in our own code (bandit). It runs
+# with every change as part of test.yml, and once a week, because new holes in old versions become known without a change.
+on:
+  workflow_call:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Libraries with known holes
+        run: |
+          uv export --quiet --locked --all-extras --all-groups --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --requirement "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip
+      - name: Risky patterns that are not in tools/bandit-baseline.json
+        run: uvx bandit==1.9.4 --quiet --recursive homebound homebound_server tools packaging -ll --baseline tools/bandit-baseline.json

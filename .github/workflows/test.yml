@@ -7,6 +7,10 @@ on:
   push:
   pull_request:
 
+# The token of these jobs can only read the code.
+permissions:
+  contents: read
+
 env:
   QT_QPA_PLATFORM: offscreen
   UV_PYTHON_PREFERENCE: only-system
@@ -32,6 +36,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Doc check (dead links, missing header blocks)
         run: python3 tools/check_docs.py --strict
+
+  security:
+    uses: ./.github/workflows/security.yml
 
   pytest:
     needs: changes
@@ -63,7 +70,7 @@ jobs:
         with:
           path: data/cache
           key: static-sources-${{ steps.week.outputs.week }}
-      - run: uv sync --python ${{ matrix.python }}
+      - run: uv sync --locked --python ${{ matrix.python }}
       - name: Build static data (the tests use the real universe)
         run: uv run python -m homebound.universe.build_static
       - name: Tests (all, or only the server tests for a server-only change)
@@ -73,7 +80,7 @@ jobs:
         run: uv run mypy
 
   ci-ok:
-    needs: [changes, docs, pytest]
+    needs: [changes, docs, security, pytest]
     if: always()
     runs-on: ubuntu-latest
     steps:

@@ -10,6 +10,10 @@ on:
   push:
     branches: [master, "ci/**"]
 
+# The token of these jobs can only read the code.
+permissions:
+  contents: read
+
 env:
   QT_QPA_PLATFORM: offscreen
   UV_PYTHON_PREFERENCE: only-system

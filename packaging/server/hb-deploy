@@ -25,7 +25,8 @@ export UV_PYTHON_PREFERENCE=only-system
 notify() {
     echo "$1"
     [ -n "${HB_DISCORD_WEBHOOK:-}" ] || return 0
-    "$REPO/.venv/bin/python" -c 'import json, sys; print(json.dumps({"content": sys.argv[1][:1900]}))' "$1" |
+    # the system's Python: this runs as root before the release is checked, so nothing from the checkout
+    python3 -I -c 'import json, sys; print(json.dumps({"content": sys.argv[1][:1900]}))' "$1" |
         curl -fsS -m 10 --retry 3 -H 'Content-Type: application/json' --data-binary @- "$HB_DISCORD_WEBHOOK" >/dev/null ||
         echo "Discord webhook failed"
 }
@@ -91,7 +92,8 @@ fi
 # /releases/latest is the newest published release that isn't a draft or a pre-release.
 tag=$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/$GITHUB_REPO/releases/latest" 2>/dev/null |
-    "$REPO/.venv/bin/python" -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' 2>/dev/null)
+    # the system's Python: this runs as root before the release is checked, so nothing from the checkout
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' 2>/dev/null)
 if [ -z "$tag" ]; then
     echo "GitHub not reachable or no published release; trying again next run"
     exit 0

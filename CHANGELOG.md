@@ -14,9 +14,17 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 - Jumps are noticed the moment EVE writes them to the log, instead of up to a second later.
 - Homebound uses almost no processor time while nothing happens.
 - The Linux AppImage is about a third smaller.
+- Signing in opens a page on your own computer first, and only the browser that opened it can finish the sign-in. If something else opens it too, Homebound asks you to start again.
+- Removing a member, or giving them a lower role, also ends the open invites they could know. Managers no longer see invites that make managers.
+- A cloud map holds at most 16 MB. When it is full you can still delete things and shorten notes.
+- Restoring settings from a backup keeps your sync server and the folder for backup copies.
+- Homebound writes warnings and crashes to `homebound.log` in its data folder, which helps when you report a problem.
 
 ### Fixed
 
+- After mapping offline for long, edits could be lost when they built on others that were still being sent. The server now takes them all, in order.
+- An edit the server refused could stay on your copy of a cloud map if the connection dropped right after.
+- Many security fixes in the app and the server, after a check against the OWASP standard.
 - A map with more than about 150 systems could not be loaded by a new member of a cloud map.
 - A map with more than 500 systems, connections and sigs together could not be made a cloud map.
 - Two members' copies of a cloud map could stay different when one deleted a system while the other linked something to it: a connection or a position was missing until Homebound was restarted.
