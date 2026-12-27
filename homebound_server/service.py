@@ -175,6 +175,8 @@ class Service:
         cutoff = iso((now or utc_now()) - timedelta(days=RETENTION_DAYS))
         counts = {"accounts": 0, "maps": 0, "sessions": 0, "invites": 0, "payments": 0, "mails": 0, "unmatched": 0, "events": 0, "strikes": 0}
         with self.db.transaction():
+            for table in ("members", "invites", "map_access"):          # one left row would stop the clean-up for good
+                self.db.execute(f"DELETE FROM {table} WHERE map_id IN (SELECT id FROM maps WHERE deleted_at IS NOT NULL)")
             counts["maps"] = self.db.execute("DELETE FROM maps WHERE deleted_at < ?", (cutoff,)).rowcount     # their names
             for account in self.db.all("SELECT id FROM accounts WHERE deleted_at IS NOT NULL AND deleted_at < ?",
                                        (cutoff,)):

@@ -251,7 +251,8 @@ class Maps:
                 raise MapError("forbidden", "The owner's role can't be changed.")
             if my_role == "manager" and (role == "manager" or target == "manager"):
                 raise MapError("forbidden", "Managers can't promote to manager or change other managers.")
-            self.db.execute("UPDATE members SET role=? WHERE map_id=? AND account_id=?", (role, map_id, account_id))
+            self.db.execute("UPDATE members SET role=?, via_corp=via_corp AND ?='viewer' WHERE map_id=? AND account_id=?",
+                            (role, role, map_id, account_id))         # a rank they were given stays theirs
             if ROLES.index(role) > ROLES.index(target):
                 self.end_invites(map_id, above=role)
         self.on_change(map_id, [])

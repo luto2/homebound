@@ -136,6 +136,8 @@ class Corps:
                                     (ceo,)) if ceo else None
         for map_id in self.corp_map_ids().get(corp_id, []):
             with self.db.transaction():
+                if not self.maps.map(map_id):           # deleted since the list was made
+                    continue
                 owner = self.db.value("SELECT account_id FROM members WHERE map_id=? AND role='owner'", (map_id,))
                 if owner == ceo_account:
                     continue

@@ -1,6 +1,7 @@
 """Rights that ended stay ended: old invites and access lists."""
 import json
 import threading
+from datetime import timedelta
 
 import pytest
 
@@ -170,16 +171,22 @@ def test_a_new_ceo_ends_the_old_ones_invites_for_managers() -> None:
         role: codes[role] for role in ("editor", "viewer")}
 
 
-def test_who_inherits_a_corp_map_as_a_viewer_is_one_again_under_the_next_ceo() -> None:
-    """The CEO deletes the account, the viewer who joined by the switch gets the map, and then the CEO is back."""
-    harness = Harness()
+def corp_map(harness: Harness) -> tuple[str, str, str]:
+    """Return a corp map that a member joined by the switch: (map, the CEO's token, the member's token)."""
     harness.eve.corps |= {91000001: 98000001, 91000002: 98000001}
     harness.eve.corp_info[98000001] = {"name": "Hole Dwellers", "ceo_id": 91000001}
-    ceo, viewer = harness.login(91000001, "Ceo"), harness.login(91000002, "Viewer")
+    ceo, member = harness.login(91000001, "Ceo"), harness.login(91000002, "Member")
     harness.service.billing.credit(harness.service.maps.payer_for_corp(98000001), 1e9)
     map_id = harness.make_map(ceo, name="Corp", corp=True, char_id=91000001)
     harness.api("POST", f"/api/maps/{map_id}/corp", ceo, json={"corp_join": True})
-    assert harness.api("POST", f"/api/maps/{map_id}/corp-join", viewer).json()["role"] == "viewer"
+    assert harness.api("POST", f"/api/maps/{map_id}/corp-join", member).json()["role"] == "viewer"
+    return map_id, ceo, member
+
+
+def test_who_inherits_a_corp_map_as_a_viewer_is_one_again_under_the_next_ceo() -> None:
+    """The CEO deletes the account, the viewer who joined by the switch gets the map, and then the CEO is back."""
+    harness = Harness()
+    map_id, ceo, viewer = corp_map(harness)
     role = lambda: harness.service.maps.role(map_id, account(harness, viewer))      # noqa: E731
     assert harness.api("POST", "/api/account/delete", ceo, json={"confirm": "DELETE"}).status_code == 200
     assert role() == "owner"
@@ -318,3 +325,40 @@ def test_a_sold_character_never_opens_the_buyers_corp_map(steps, monkeypatch) ->
             harness.eve.corps[sold] = {"npc": 1000044, "home": home, "buyer": buyers}[step]
     token = harness.login(main, "Main")
     assert harness.api("POST", f"/api/maps/{map_id}/corp-join", token).status_code == 403
+
+
+def test_a_manager_who_inherits_a_corp_map_stays_a_manager_under_the_next_ceo() -> None:
+    """They joined by the switch, but the owner gave them the rank."""
+    harness = Harness()
+    map_id, ceo, member = corp_map(harness)
+    account_id = account(harness, member)
+    assert harness.api("PATCH", f"/api/maps/{map_id}/members/{account_id}", ceo, json={"role": "manager"}).status_code == 200
+    harness.api("POST", "/api/account/delete", ceo, json={"confirm": "DELETE"})
+    assert harness.service.maps.role(map_id, account_id) == "owner"
+    harness.login(91000001, "Ceo")
+    harness.service.poll_affiliations()
+    assert harness.service.maps.role(map_id, account_id) == "manager"
+
+
+def test_a_map_deleted_while_the_ceo_changes_gets_no_members(monkeypatch) -> None:
+    """A member of a deleted map would also stop the daily clean-up."""
+    harness = Harness()
+    map_id, _, member = corp_map(harness)
+    corps, maps = harness.service.corps, harness.service.maps
+    harness.eve.corp_info[98000001] = {"name": "Hole Dwellers", "ceo_id": 91000002}
+    listed = corps.corp_map_ids
+
+    def delete_after_the_list():
+        found = listed()
+        if maps.map(map_id):
+            maps.delete(map_id)
+        return found
+    monkeypatch.setattr(corps, "corp_map_ids", delete_after_the_list)
+    harness.service.db.execute("UPDATE corporations SET ceo_id=91000002 WHERE corp_id=98000001")
+    corps.apply_ceo(98000001)
+    db = harness.service.db
+    assert db.value("SELECT count(*) FROM members WHERE map_id=?", (map_id,)) == 0
+    db.execute("INSERT INTO members (map_id, account_id, role, joined_at) VALUES (?,?,'owner',?)",       # from an older server
+               (map_id, account(harness, member), iso(utc_now())))
+    harness.service.purge_old_records(utc_now() + timedelta(days=400))
+    assert db.value("SELECT count(*) FROM maps WHERE id=?", (map_id,)) == 0
