@@ -68,12 +68,13 @@ class Corps:
         Raises:
             MapError: ``invalid`` on a personal map or a bad limit, ``forbidden`` for other roles.
         """
-        self.maps.require_role(map_id, by, MANAGE_ROLES)
-        if self.corp_of_map(map_id) is None:
-            raise MapError("invalid", "Only corp maps have this switch.")
-        if seat_limit is not None and not 1 <= seat_limit <= 500:
-            raise MapError("invalid", "The seat limit must be 1 to 500.")
-        self.db.execute("UPDATE maps SET corp_join=?, seat_limit=? WHERE id=?", (int(enabled), seat_limit, map_id))
+        with self.db.transaction():
+            self.maps.require_role(map_id, by, MANAGE_ROLES)
+            if self.corp_of_map(map_id) is None:
+                raise MapError("invalid", "Only corp maps have this switch.")
+            if seat_limit is not None and not 1 <= seat_limit <= 500:
+                raise MapError("invalid", "The seat limit must be 1 to 500.")
+            self.db.execute("UPDATE maps SET corp_join=?, seat_limit=? WHERE id=?", (int(enabled), seat_limit, map_id))
 
     def join(self, map_id: str, account_id: int) -> str:
         """Join a corp map as a viewer through the corp switch: the corp and its access list may.
@@ -132,12 +133,12 @@ class Corps:
         One who had joined as a viewer and inherited the map is a viewer again.
         """
         ceo = self.ceo(corp_id)
-        ceo_account = self.db.value(f"SELECT account_id FROM characters WHERE char_id=? AND char_id {NOT_QUARANTINED}",
-                                    (ceo,)) if ceo else None
         for map_id in self.corp_map_ids().get(corp_id, []):
             with self.db.transaction():
                 if not self.maps.map(map_id):           # deleted since the list was made
                     continue
+                ceo_account = self.db.value(f"SELECT account_id FROM characters WHERE char_id=? AND char_id {NOT_QUARANTINED}",
+                                            (ceo,)) if ceo else None
                 owner = self.db.value("SELECT account_id FROM members WHERE map_id=? AND role='owner'", (map_id,))
                 if owner == ceo_account:
                     continue

@@ -138,14 +138,20 @@ class Maps:
                             (map_id, account_id, "owner", now))
         return map_id
 
-    def delete(self, map_id: str) -> list[int]:
+    def delete(self, map_id: str, by: int | None = None) -> list[int]:
         """Delete a map from the server (lapse, admin or the owner); clients keep their local copy.
+
+        Args:
+            map_id: The map.
+            by: The account that wants it, which has to be the owner; None: the server does.
 
         Returns:
             The accounts that were members.
         """
-        members = [row["account_id"] for row in self.db.all("SELECT account_id FROM members WHERE map_id=?", (map_id,))]
         with self.db.transaction():
+            if by is not None:
+                self.require_role(map_id, by, ("owner",))
+            members = [row["account_id"] for row in self.db.all("SELECT account_id FROM members WHERE map_id=?", (map_id,))]
             self.db.execute("UPDATE maps SET deleted_at=? WHERE id=?", (iso(utc_now()), map_id))
             self.db.execute("DELETE FROM members WHERE map_id=?", (map_id,))
             self.db.execute("DELETE FROM invites WHERE map_id=?", (map_id,))
@@ -162,17 +168,18 @@ class Maps:
         Raises:
             MapError: ``forbidden`` for a manager inviting a manager, ``invalid`` for bad values.
         """
-        my_role = self.require_role(map_id, by, MANAGE_ROLES)
-        if role not in ("manager", "editor", "viewer"):
-            raise MapError("invalid", "An invite is for a manager, editor or viewer.")
-        if role == "manager" and my_role != "owner":
-            raise MapError("forbidden", "Only the owner can make managers.")
-        if not (1 <= hours <= 24 * 30 and 1 <= uses <= 100):
-            raise MapError("invalid", "An invite lasts 1 hour to 30 days and has 1 to 100 uses.")
-        code = new_code("INV-", INVITE_LENGTH)
-        expires = iso(utc_now() + timedelta(hours=hours))
-        self.db.execute("INSERT INTO invites (code, map_id, role, expires_at, uses_left, created_by) VALUES (?,?,?,?,?,?)",
-                        (code, map_id, role, expires, uses, by))
+        with self.db.transaction():
+            my_role = self.require_role(map_id, by, MANAGE_ROLES)
+            if role not in ("manager", "editor", "viewer"):
+                raise MapError("invalid", "An invite is for a manager, editor or viewer.")
+            if role == "manager" and my_role != "owner":
+                raise MapError("forbidden", "Only the owner can make managers.")
+            if not (1 <= hours <= 24 * 30 and 1 <= uses <= 100):
+                raise MapError("invalid", "An invite lasts 1 hour to 30 days and has 1 to 100 uses.")
+            code = new_code("INV-", INVITE_LENGTH)
+            expires = iso(utc_now() + timedelta(hours=hours))
+            self.db.execute("INSERT INTO invites (code, map_id, role, expires_at, uses_left, created_by) VALUES (?,?,?,?,?,?)",
+                            (code, map_id, role, expires, uses, by))
         return {"code": code, "role": role, "expires_at": expires, "uses_left": uses}
 
     def invites(self, map_id: str) -> list[dict]:
@@ -182,8 +189,9 @@ class Maps:
 
     def revoke_invite(self, map_id: str, by: int, code: str) -> bool:
         """Delete an invite (owner and managers)."""
-        self.require_role(map_id, by, MANAGE_ROLES)
-        return self.db.execute("DELETE FROM invites WHERE map_id=? AND code=?", (map_id, code)).rowcount > 0
+        with self.db.transaction():
+            self.require_role(map_id, by, MANAGE_ROLES)
+            return self.db.execute("DELETE FROM invites WHERE map_id=? AND code=?", (map_id, code)).rowcount > 0
 
     def end_invites(self, map_id: str, above: str | None = None) -> None:
         """Delete a map's open invites, because someone who may know the codes lost rights on it.
