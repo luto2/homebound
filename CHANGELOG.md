@@ -2,11 +2,24 @@
 
 - **Audience:** players using Homebound.
 - **Scope:** what changed for players in each release, newest first. Written from the GitHub release notes and the finished plans in [`docs/plans/done/`](docs/plans/README.md); the code-level story is in git. A release's section is its GitHub release notes: `release.yml` fails for a tag with no section here.
-- **Kept current:** checked against `eb79c30` (2026-12-23). Every commit that changes what a player sees adds a line under "Unreleased".
+- **Kept current:** checked against `be757e9` (2026-12-26). Every commit that changes what a player sees adds a line under "Unreleased".
 
 Each section is headed `## <version> (<date>)` with the groups Added, Changed and Fixed. When a release is cut, rename "Unreleased" to the version and date, and add a fresh "Unreleased" above it.
 
 ## Unreleased
+
+### Changed
+
+- Homebound is much faster on big maps. On a map with 500 systems, a jump shows up on another member's map in about 20 ms instead of 3 to 4 seconds, and your own map no longer freezes for a moment after each jump.
+- Jumps are noticed the moment EVE writes them to the log, instead of up to a second later.
+- Homebound uses almost no processor time while nothing happens.
+- The Linux AppImage is about a third smaller.
+
+### Fixed
+
+- A map with more than about 150 systems could not be loaded by a new member of a cloud map.
+- A map with more than 500 systems, connections and sigs together could not be made a cloud map.
+- Two members' copies of a cloud map could stay different when one deleted a system while the other linked something to it: a connection or a position was missing until Homebound was restarted.
 
 ## 1.0.8 (2026-12-23)
 

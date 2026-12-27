@@ -1,15 +1,20 @@
 """Shared HTTP plumbing: the User-Agent, the client, ISO time parsing and the background fetcher base class."""
+from __future__ import annotations
+
 import functools
 import ssl
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 import certifi
-import httpx
 
 from . import app_version
 from .validation import require_text
+
+if TYPE_CHECKING:
+    import httpx
 
 
 def user_agent(purpose: str = "personal offline wormhole mapper") -> str:
@@ -37,6 +42,7 @@ def make_client(purpose: str = "personal offline wormhole mapper") -> httpx.Clie
     Args:
         purpose: The text in parentheses in the User-Agent.
     """
+    import httpx                       # on first use: it takes long to load
     return httpx.Client(headers={"User-Agent": user_agent(purpose), "Accept-Encoding": "gzip"}, timeout=30,
                         verify=ssl_context())
 

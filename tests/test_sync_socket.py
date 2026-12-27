@@ -1,26 +1,16 @@
 """The real socket path: uvicorn on a free port, the client's SocketWorker thread, real WebSockets."""
 import queue
-import socket
-import threading
-import time
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-import uvicorn
 
 from conftest import UNIVERSE
 from homebound.sync.client import SocketWorker, socket_url
 from homebound_server.app import create_app
 from homebound_server.config import Config
 from homebound_server.service import Service
-
-
-def free_port() -> int:
-    """Return a free TCP port on localhost."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from server_helpers import free_port, run_app
 
 
 @pytest.fixture
@@ -28,16 +18,8 @@ def live_server():
     """A real uvicorn server in a thread."""
     port = free_port()
     service = Service(Config(database=":memory:", dev=True, base_url=f"http://127.0.0.1:{port}"), universe=UNIVERSE)
-    server = uvicorn.Server(uvicorn.Config(create_app(service), host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    for _ in range(200):
-        if server.started:
-            break
-        time.sleep(0.02)
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    thread.join(timeout=5)
+    with run_app(create_app(service), port):
+        yield f"http://127.0.0.1:{port}"
 
 
 def test_socket_urls() -> None:

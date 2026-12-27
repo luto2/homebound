@@ -261,6 +261,7 @@ class Database:
         self.connection = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.connection.row_factory = sqlite3.Row
         self.lock = threading.RLock()
+        self._changes = 0
         self.connection.executescript(SCHEMA)
         self._add_missing_columns()
 
@@ -277,7 +278,20 @@ class Database:
     def execute(self, sql: str, parameters=()) -> sqlite3.Cursor:
         """Run one statement (autocommit unless inside :meth:`transaction`)."""
         with self.lock:
+            if not sql.startswith("SELECT"):
+                self._changes += 1
             return self.connection.execute(sql, parameters)
+
+    def execute_quietly(self, sql: str, parameters=()) -> sqlite3.Cursor:
+        """Run a statement that changes nothing a role or a map's status is worked out from (see :attr:`version`)."""
+        with self.lock:
+            return self.connection.execute(sql, parameters)
+
+    @property
+    def version(self) -> tuple[int, int]:
+        """A value that changes with every write, by this process or another one, except the quiet ones of this one."""
+        with self.lock:
+            return self._changes, self.connection.execute("PRAGMA data_version").fetchone()[0]
 
     def one(self, sql: str, parameters=()) -> sqlite3.Row | None:
         """Return the first row of a query, or None."""
@@ -313,5 +327,12 @@ class Database:
                 yield self.connection
             except BaseException:
                 self.connection.execute("ROLLBACK")
+                self._changes += 1
                 raise
-            self.connection.execute("COMMIT")
+            try:
+                self.connection.execute("COMMIT")
+            except BaseException:                      # a full disk: don't leave the transaction open for the next one
+                if self.connection.in_transaction:
+                    self.connection.execute("ROLLBACK")
+                self._changes += 1
+                raise

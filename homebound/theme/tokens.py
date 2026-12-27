@@ -6,6 +6,7 @@ the packages work without it. It is never edited by hand: see ``design/qwd-copie
 """
 import json
 import re
+from functools import cache
 from importlib.resources import files
 
 from PySide6.QtGui import QColor, QFont
@@ -53,6 +54,7 @@ for _group in _TOKENS["type"]["groups"]:
         }
 
 
+@cache
 def hex_to_rgba(hex_color: str) -> tuple[int, int, int, int]:
     """Parse CSS-style ``#rrggbb`` / ``#rrggbbaa`` (alpha LAST, unlike Qt's ``#aarrggbb``).
 
@@ -95,6 +97,12 @@ def font(style: str, pixel_size: int | None = None) -> QFont:
         ValueError: If the size is below 1.
     """
     require_integer(pixel_size, "pixel_size", minimum=1, optional=True)
+    return QFont(_font(style, pixel_size))          # a copy: the caller may change it
+
+
+@cache
+def _font(style: str, pixel_size: int | None) -> QFont:
+    """Build the font of a type token once per size."""
     spec = TYPE[style]
     size = pixel_size or spec["px"]
     result = QFont(FAMILIES[spec["family"]])

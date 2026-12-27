@@ -280,6 +280,7 @@ class LocalReplica:
                 if effect.visible:
                     self._materialise(effect.entity, effect.key, state)
             self._fix_placements()
+            self._add_missing_links()
             if seq is not None:
                 self.database.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('last_seq', ?)", (str(seq),))
             newest = max((message["hlc"] for message in messages), default=None)
@@ -313,6 +314,7 @@ class LocalReplica:
             The remote Store action (the stamped times).
         """
         with self.store.batch(origin="remote") as action:
+            sent = self.database.execute("SELECT payload FROM sync_outbox WHERE batch_id=?", (batch_id,)).fetchone()
             self.database.execute("DELETE FROM sync_outbox WHERE batch_id=?", (batch_id,))
             for text, values in (stamped or {}).items():
                 entity, key_json = text.split(":", 1)
@@ -324,6 +326,9 @@ class LocalReplica:
                 self._save_entity(entity, key, state)
                 if state.exists:
                     self._materialise(entity, key, state)
+            if sent and any(op["e"] == "system" and op.get("full") for op in json.loads(sent[0])):
+                self._fix_placements()              # we added a system: others may have linked something to it
+                self._add_missing_links()
             if seq > self.last_seq + 1:
                 pass   # other batches in between arrive as ops; last_seq moves with them
             elif seq == self.last_seq + 1:
@@ -373,7 +378,7 @@ class LocalReplica:
         order = {"setting": 0, "system": 1, "connection": 2, "signature": 3, "alias": 4, "ship": 5, "structure": 6}
         for (entity, key), entity_state in sorted(visible.items(), key=lambda item: (order[item[0][0]], str(item[0][1]))):
             self._materialise(entity, key, entity_state, placement=False)
-        self._fix_placements(force=True)
+        self._fix_placements()
 
     def _materialise(self, entity: str, key: Any, state: EntityState, placement: bool = True) -> None:
         """Write one entity's visible state into its map row (or delete the row)."""
@@ -390,19 +395,45 @@ class LocalReplica:
             values |= {"parent_id": parent, "hole_index": hole}
         self._write(entity, key, values)
 
-    def _fix_placements(self, force: bool = False) -> None:
-        """Give systems the placement of their merged state once their parent is on the map."""
-        for (entity, key), state in self.state().entities.items():
-            if entity != "system" or not state.exists or not self.store.has_system(key):
-                continue
+    def _fix_placements(self) -> None:
+        """Give systems the placement of their merged state; without a parent as long as that one isn't on the map.
+
+        SQLite picks the systems that are placed differently, so a batch doesn't read the state of the whole map.
+        """
+        misplaced = self.database.execute(
+            "SELECT s.id, s.parent_id, e.state FROM sync_entities e JOIN systems s ON s.id = CAST(e.key AS INTEGER) "
+            "WHERE e.kind = 'system' AND (s.parent_id IS NOT json_extract(e.state, '$.f.placement[0]') "
+            "OR s.hole_index IS NOT json_extract(e.state, '$.f.placement[1]'))").fetchall()
+        for key, shown_parent, text in misplaced:
+            state = EntityState.from_json(json.loads(text))
             parent, hole = state.placement
-            row = self.store._row("system", key)
-            if row is None:
-                continue
-            if (row["parent_id"], row["hole_index"]) == (parent, hole):
+            if not state.exists:
                 continue
             if parent is None or self.store.has_system(parent):
                 self.store._update_row("system", key, {"parent_id": parent, "hole_index": hole})
+            elif shown_parent is not None:          # every member shows it unplaced until the parent is back
+                self.store._update_row("system", key, {"parent_id": None, "hole_index": None})
+
+    def _add_missing_links(self) -> None:
+        """Show the connections and sigs of the merged state whose systems have come (back) to the map.
+
+        One can arrive while a system it belongs to is deleted here, and is left out of the map then. SQLite picks
+        those that are missing, as in :meth:`_fix_placements`.
+        """
+        missing = self.database.execute(
+            "SELECT e.kind, e.key, e.state FROM sync_entities e WHERE e.kind = 'connection' "
+            "AND EXISTS (SELECT 1 FROM systems WHERE id = json_extract(e.key, '$[0]')) "
+            "AND EXISTS (SELECT 1 FROM systems WHERE id = json_extract(e.key, '$[1]')) "
+            "AND NOT EXISTS (SELECT 1 FROM connections WHERE system_a = json_extract(e.key, '$[0]') "
+            "AND system_b = json_extract(e.key, '$[1]')) "
+            "UNION ALL SELECT e.kind, e.key, e.state FROM sync_entities e WHERE e.kind = 'signature' "
+            "AND EXISTS (SELECT 1 FROM systems WHERE id = json_extract(e.key, '$[0]')) "
+            "AND NOT EXISTS (SELECT 1 FROM signatures WHERE system_id = json_extract(e.key, '$[0]') "
+            "AND signature_id = json_extract(e.key, '$[1]'))").fetchall()
+        for kind, key, text in missing:
+            state = EntityState.from_json(json.loads(text))
+            if state.exists:
+                self._materialise(kind, key_from_text(key), state)
 
     def _write(self, entity: str, key: Any, values: dict | None) -> None:
         """Upsert or delete a map row with synced values only (inside an open batch)."""

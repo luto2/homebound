@@ -67,7 +67,7 @@ jobs:
       - name: Build static data (the tests use the real universe)
         run: uv run python -m homebound.universe.build_static
       - name: Tests (all, or only the server tests for a server-only change)
-        run: uv run pytest -q ${{ needs.changes.outputs.tests }}
+        run: uv run pytest -q -n auto --dist loadfile --no-loadscope-reorder ${{ needs.changes.outputs.tests }}
       - name: Type check
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
         run: uv run mypy

@@ -98,4 +98,4 @@ jobs:
           runuser -u tester -- env HOME=/home/tester UV_CACHE_DIR=/home/tester/.cache/uv
           uv run python -m homebound.universe.build_static
       - name: Tests
-        run: runuser -u tester -- env HOME=/home/tester UV_CACHE_DIR=/home/tester/.cache/uv uv run pytest -q
+        run: runuser -u tester -- env HOME=/home/tester UV_CACHE_DIR=/home/tester/.cache/uv uv run pytest -q -n auto --dist loadfile --no-loadscope-reorder

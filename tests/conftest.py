@@ -289,3 +289,12 @@ def iso_ago(**delta: float) -> str:
 def write_log(path, body: str) -> None:
     """Write a log file in the client's encoding (UTF-16 LE with a byte order mark)."""
     path.write_bytes(b"\xff\xfe" + body.encode("utf-16-le"))
+
+
+SLOW_FILES = ("test_sync_convergence", "test_ui_map_window", "test_ui_settings_dialog", "test_fast_", "test_sync_socket")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """In a parallel run (``-n``) start the slowest files first, so none of them is what everyone waits for."""
+    if hasattr(config, "workerinput"):
+        items.sort(key=lambda item: not item.path.stem.startswith(SLOW_FILES))

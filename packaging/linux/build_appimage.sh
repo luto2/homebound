@@ -23,6 +23,9 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp -a dist/homebound "$APPDIR/usr/lib/homebound"
+# GitHub's Python comes with 26 MB of debug symbols; nothing else in the folder has any
+find "$APPDIR/usr/lib/homebound/_internal" -type f \( -name 'libpython*' -o -path '*/lib-dynload/*.so' \) \
+    -exec strip --strip-debug {} +
 cp packaging/linux/AppRun "$APPDIR/AppRun"
 cp packaging/linux/homebound.desktop "$APPDIR/homebound.desktop"
 cp packaging/linux/homebound.desktop "$APPDIR/usr/share/applications/"
@@ -32,4 +35,6 @@ cp packaging/icons/homebound.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/
 ln -s homebound.png "$APPDIR/.DirIcon"
 
 # CI runners have no FUSE; extract-and-run works everywhere
-APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$TOOL" --no-appstream "$APPDIR" "dist/Homebound-$VERSION-x86_64.AppImage"
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$TOOL" --no-appstream \
+    --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 --mksquashfs-opt -b --mksquashfs-opt 512K \
+    "$APPDIR" "dist/Homebound-$VERSION-x86_64.AppImage"

@@ -2,7 +2,7 @@
 
 - **Audience:** people who find Homebound: players and contributors.
 - **Scope:** what Homebound is, the one-line install, a feature overview, and the developer entry points. Everything else is linked: the [user guide](docs/user/README.md), the [doc map](docs/README.md).
-- **Kept current:** checked against `cb566b0` (2026-11-15). Update it when the feature list, the install command or the development commands change.
+- **Kept current:** checked against `be757e9` (2026-12-26). Update it when the feature list, the install command or the development commands change.
 
 An offline wormhole mapper for EVE Online. Homebound follows your characters through EVE's Local chat logs, builds the chain as you jump, names new systems with the scheme you pick, and shows the chain your active character is in on a small overlay over the game. It needs no ESI login, and all map data stays on your machine.
 
@@ -57,8 +57,9 @@ On Windows, download `Homebound-<version>-windows-setup.exe` from the [releases]
 Run from source: [Install and first start](docs/user/install.md#from-source). Then:
 
 ```sh
-uv run pytest                     # --cov=homebound for coverage
+uv run pytest -n 8 --dist loadfile --no-loadscope-reorder   # in parallel; plain `uv run pytest` runs one after the other, --cov=homebound for coverage
 uv run mypy                       # type check of the homebound package (settings in pyproject.toml)
+uv run python tools/benchmark.py  # jump latency, idle CPU, server load and import time, all on this computer
 python3 tools/check_docs.py       # dead links and missing header blocks in the docs
 uv run python -m homebound.logs.replay path/to/Local_*.txt --home J161940   # replay logs through the tracker
 ```

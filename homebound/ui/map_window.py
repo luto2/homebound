@@ -2,7 +2,7 @@
 from collections.abc import Callable
 from html import escape
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, QStringListModel, Qt, QTimer
 from PySide6.QtGui import (
     QAction, QActionGroup, QCloseEvent, QIcon, QKeySequence, QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap,
     QResizeEvent, QShortcut,
@@ -256,6 +256,8 @@ class MapWindow(QMainWindow):
         self.naming_queue: list[NamingRequest] = []
         self.naming_open = False
         self.find_map: dict[str, int] = {}
+        self._find_built_for: tuple | None = None   # the map state find_map is from
+        self._find_listed_for: tuple | None = None  # and the one the find field offers
 
         self.scene = MapScene(state)
         self.view = MapView(self.scene)
@@ -313,7 +315,6 @@ class MapWindow(QMainWindow):
         self.route_dock.watch.showRequested.connect(self.show_system)
         state.schemeChanged.connect(self._ask_rename_for_scheme)
         state.settingsChanged.connect(self._sync_settings)
-        state.mapChanged.connect(self._refresh_find)
         state.status.connect(self._status)
         state.notice.connect(lambda level, text: self.toasts.show(level, text))
         focus.status.connect(lambda level, text: self._status("kwin", level, text))
@@ -396,6 +397,15 @@ class MapWindow(QMainWindow):
         self.find_field.setPlaceholderText("Find system (Ctrl+F)")
         self.find_field.setFixedWidth(220)
         self.find_field.returnPressed.connect(self._do_find)
+        self.find_field.installEventFilter(self)            # getting the focus brings its names up to date
+        # One completer and one model for good: replacing them while the list is open and handles a key crashes Qt.
+        self.find_names = QStringListModel(self.find_field)
+        completer = QCompleter(self.find_names, self.find_field)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.activated.connect(lambda text: (self.find_field.setText(text), self._do_find()))
+        self.find_field.setCompleter(completer)
+        self.state.mapChanged.connect(lambda: self.find_field.hasFocus() and self._refresh_find())
         toolbar.addWidget(self.find_field)
         self._refresh_find()
         spacer = QWidget()
@@ -895,25 +905,37 @@ class MapWindow(QMainWindow):
         return SettingsDialog(self, self.state, page).exec()
 
     # ------------------------------------------------------------ find / fit
-    def _refresh_find(self) -> QCompleter:
-        """Rebuild the find field's completer from the systems on the map.
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Bring the find field's names up to date when it gets the focus."""
+        if event.type() == QEvent.Type.FocusIn and watched is self.find_field:
+            self._refresh_find()
+        return super().eventFilter(watched, event)
 
-        Returns:
-            The new completer.
+    def _refresh_find(self) -> None:
+        """Offer the names of the systems on the map in the find field, unless it does or its list is open.
+
+        It runs when the field is used, not on every map change: naming every system takes a while on a big map.
         """
+        if self.find_field.completer().popup().isVisible():
+            return
+        self._name_systems()
+        if self._find_listed_for != self._find_built_for:
+            self._find_listed_for = self._find_built_for
+            self.find_names.setStringList(sorted(self._find_offered))
+
+    def _name_systems(self) -> None:
+        """Bring ``find_map`` up to date: the systems by every name they have."""
         state = self.state
-        names: list[str] = []
+        built_for = (state.store, state.store.version, state.namer.scheme_key, state.namer.home_id)
+        if self._find_built_for == built_for:
+            return
+        self._find_built_for = built_for
+        self._find_offered: set[str] = set()
         self.find_map = {}
         for mapped in state.store.systems():
             for name in state.namer.names(mapped.id):
-                names.append(name)
+                self._find_offered.add(name)
                 self.find_map[name.lower()] = mapped.id
-        completer = QCompleter(sorted(set(names)), self.find_field)
-        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        completer.activated.connect(lambda text: (self.find_field.setText(text), self._do_find()))
-        self.find_field.setCompleter(completer)
-        return completer
 
     def _do_find(self) -> bool:
         """Select and centre the system typed into the find field.
@@ -921,6 +943,7 @@ class MapWindow(QMainWindow):
         Returns:
             Whether a system was found.
         """
+        self._name_systems()             # not the list: it may be the one calling
         text = self.find_field.text().strip()
         system_id = self.find_map.get(text.lower())
         if system_id and system_id in self.scene.nodes:

@@ -494,9 +494,11 @@ class Namer:
     def label(self, system_id: int) -> str:
         """Return the custom name or scheme label, without the k-space real name (used for bookmarks)."""
         mapped = self.store.system(system_id)
-        if mapped and mapped.custom_name:
-            return mapped.custom_name
-        return self.scheme_label(system_id)
+        return self.scheme_label(system_id) if mapped is None else self.label_of(mapped)
+
+    def label_of(self, mapped: MapSystem) -> str:
+        """Return :meth:`label` of a system whose row the caller has already."""
+        return mapped.custom_name or self._stored_label(mapped.id, mapped) or self.computed_label(mapped.id)
 
     def number_label(self, system_id: int) -> str:
         """Return the scheme (number) label of a system that has a custom name, else ``""``.
@@ -514,12 +516,13 @@ class Namer:
         :meth:`computed_label`.
         """
         mapped = self.store.system(system_id)
-        root, path = hole_path(self.store, system_id)
-        if not path and root == self.home_id:
+        return self._stored_label(system_id, mapped) or self.computed_label(system_id)
+
+    def _stored_label(self, system_id: int, mapped: MapSystem | None) -> str | None:
+        """Return "Home" for home, else the name stored in the system's row, or None without one."""
+        if system_id == self.home_id and (mapped is None or mapped.parent_id is None):
             return HOME_NAME
-        if mapped and mapped.label:
-            return mapped.label
-        return self.computed_label(system_id)
+        return mapped.label if mapped else None
 
     def computed_label(self, system_id: int) -> str:
         """Return the name the scheme gives a system where it is now, ignoring any stored name.

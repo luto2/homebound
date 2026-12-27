@@ -161,7 +161,9 @@ The server checks these, in this order, before a batch is applied:
 
 | limit | value |
 |---|---|
-| message size | 256 KB |
+| message size, client to server | 256 KB |
+| message size, server to client | 64 MB since 2026-12-26 (`MAX_SNAPSHOT_BYTES`); 1 MB before, too little for the snapshot of about 150 systems |
+| ops in `POST /api/maps` | 20,000, as many as a map may have entities (500 before 2026-12-26) |
 | ops per batch | 500 |
 | batches per socket | 20 / s burst, 5 / s sustained |
 | the same presence report again | 1 / s |

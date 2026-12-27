@@ -78,6 +78,12 @@ def fresh_ships(ships: list[Ship], now: datetime) -> int:
                and now - seen <= SHIPS_FRESH)
 
 
+def ship_chip_label(ships: list[Ship], now: datetime) -> str:
+    """Return the node's ship chip, ``⚔ 3``, while ships were seen in the last 5 minutes; else ""."""
+    count = fresh_ships(ships, now)
+    return f"⚔ {count}" if count else ""
+
+
 def ship_text(ship: Ship) -> str:
     """Return one row of the ships list: ``Frigate · Rifter · Bob's Rifter · 1.2 AU``.
 

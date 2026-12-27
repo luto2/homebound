@@ -96,7 +96,7 @@ def test_app_version_without_metadata(monkeypatch) -> None:
         """Fail like an uninstalled package."""
         raise PackageNotFoundError(name)
 
-    monkeypatch.setattr(homebound, "version", missing)
+    monkeypatch.setattr("importlib.metadata.version", missing)
     assert homebound.app_version() == "unknown"
 
 

@@ -4,7 +4,10 @@ The hub is independent of the web framework. A :class:`Connection` is one client
 calls ``connection.send(message)`` for everything addressed to it and the socket handler writes it
 out. All hub methods run on the server's one event loop.
 """
+import asyncio
 import json
+import logging
+import sqlite3
 import time
 import uuid
 from collections.abc import Callable
@@ -20,8 +23,10 @@ from homebound.sync.protocol import (MAX_BATCH_OPS, MAX_ENTITIES_PER_MAP, PRESEN
                                      key_from_text, key_text, key_to_json, message_for_peer)
 
 from .db import Database, iso, utc_now
+from .frames import SharedGroup, SharedMessage
 from .maps import EDIT_ROLES, MANAGE_ROLES, Maps
 
+log = logging.getLogger("homebound.server")
 TAIL_DAYS = 7
 TAIL_MAX_OPS = 10_000
 SERVER_CLIENT_ID = "00000000"          # the client ID of server-made ops (auto-prune); sorts below every client
@@ -60,7 +65,7 @@ class Connection:
 
     account_id: int
     client_id: str
-    deliver: Callable[[dict | None], object]            # writes a message to the socket as it is; None closes it
+    deliver: Callable[[dict | SharedGroup | None], object]  # writes messages to the socket as they are; None closes it
     web: bool = False                                   # the read-only web view (receive only)
     protocol: int = PROTOCOL                            # what the client said in hello (protocol.peer_protocol)
     session_hash: str = ""                              # its session, checked again while the socket is open
@@ -90,6 +95,16 @@ class Presence:
     state: str | None = None                             # "online" | "recent" | None (not said; protocol 2)
 
 
+@dataclass
+class Outgoing:
+    """A message that waits until the changes it is about are saved: for one socket, or for a map's sockets."""
+
+    message: dict
+    to: Connection | None = None
+    map_id: str = ""
+    exclude: Connection | None = None
+
+
 class Hub:
     """Maps in memory, the sockets that joined them, and the push pipeline."""
 
@@ -115,6 +130,8 @@ class Hub:
         self.presence: dict[str, dict[int, Presence]] = {}
         self.clock = HybridClock()
         self.connections: dict[str, Connection] = {}     # every socket after hello, by its ID
+        self._access: dict[tuple, Any] = {}               # roles and statuses, as long as _access_version holds
+        self._access_version: tuple | None = None
 
     # ------------------------------------------------------------ sockets
     def connected(self, connection: Connection) -> None:
@@ -238,19 +255,70 @@ class Hub:
             if connection.account_id in removed or self.maps.role(map_id, connection.account_id) is None:
                 self.leave(connection, map_id)
                 connection.send({"t": "error", "map": map_id, "code": "not_member"})
-        members = self.maps.members(map_id)
-        for connection in self.subscribers.get(map_id, {}).values():
-            connection.send({"t": "members", "map": map_id, "members": members})
+        self.broadcast(map_id, {"t": "members", "map": map_id, "members": self.maps.members(map_id)})
         self.send_status(map_id)
 
     # ------------------------------------------------------------ push
     def push(self, connection: Connection, message: dict) -> None:
         """Run a ``push`` through the checks of protocol §6 and apply it, or reject it."""
+        for _, error in self.push_all([(connection, message)]):
+            raise error
+
+    def push_all(self, pushes: list[tuple[Connection, dict]]) -> list[tuple[Connection, Exception]]:
+        """Run several pushes in order and commit them together; nothing is sent before they are saved.
+
+        A socket whose push fails for a reason other than a rejection is ended (``closed``): its later pushes may
+        need the failed one, so none of them is run. The app sends them all again when it is back.
+
+        Returns:
+            The failures, by their connection. Pushes of the other sockets went through.
+        """
+        with self.db.lock:
+            pushes = [push for push in pushes if not push[0].closed]
+            if not pushes:
+                return []
+            outgoing: list[Outgoing] = []
+            spent = {connection.id: (connection.batches, connection.batches.tokens, connection.batches.refilled)
+                     for connection, _ in pushes}
+            try:
+                with self.db.transaction():
+                    for connection, message in pushes:
+                        self._push(connection, message, outgoing)
+            except Exception as error:   # noqa: BLE001 - the caller handles it
+                for _, message in pushes:                 # nothing was saved: load what is in the database again
+                    if isinstance(message.get("map"), str):
+                        self.states.pop(message["map"], None)
+                if len(pushes) == 1 or isinstance(error, sqlite3.OperationalError):   # locked or full: for all of them
+                    failed = list({connection.id: connection for connection, _ in pushes}.values())
+                    for connection in failed:
+                        connection.closed = True
+                    return [(connection, error) for connection in failed]
+                for batches, tokens, refilled in spent.values():       # they run again, but count once
+                    batches.tokens, batches.refilled = tokens, refilled
+                return [failure for push in pushes for failure in self.push_all([push])]
+            self._send_all(outgoing)
+        return []
+
+    def _known(self, key: tuple, find: Callable[[], Any]) -> Any:
+        """Return something about a map or a role on it, looked up again after any write and in every new second.
+
+        Times are kept in whole seconds, so within one the billing state can only change with a write.
+        """
+        version = (int(time.time()), self.db.version)
+        if version != self._access_version:
+            self._access.clear()
+            self._access_version = version
+        if key not in self._access:
+            self._access[key] = find()
+        return self._access[key]
+
+    def _push(self, connection: Connection, message: dict, outgoing: "list[Outgoing]") -> None:
+        """Check and apply one push; what is to be sent goes into ``outgoing``."""
         map_id, batch_id, request_id = message.get("map"), message.get("batch_id"), message.get("id")
 
         def reject(code: str, detail: str = "", current: list | None = None, **extra) -> None:
-            connection.send({"t": "reject", "re": request_id, "map": map_id, "batch_id": batch_id, "code": code,
-                             "detail": detail, "current": current or [], **extra})
+            outgoing.append(Outgoing({"t": "reject", "re": request_id, "map": map_id, "batch_id": batch_id,
+                                      "code": code, "detail": detail, "current": current or [], **extra}, to=connection))
 
         if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 64:
             reject("invalid", "bad batch_id")
@@ -258,23 +326,25 @@ class Hub:
         if connection.web:
             reject("read_only", "The web view can't edit.")
             return
-        if not isinstance(map_id, str) or not self.maps.map(map_id):
+        account_id = connection.account_id
+        if not isinstance(map_id, str) or not self._known(("map", map_id), lambda: self.maps.map(map_id)):
             reject("map_deleted")
             return
-        role = self.maps.role(map_id, connection.account_id)
+        role = self._known(("role", map_id, account_id), lambda: self.maps.role(map_id, account_id))
         if role is None:
             reject("not_member")
             return
         seen = self.db.one("SELECT seq FROM seen_batches WHERE map_id=? AND batch_id=?", (map_id, batch_id))
         if seen:     # a resend of a batch that was applied: the same ack again
             row = self.db.one("SELECT stamped FROM ops WHERE map_id=? AND seq=?", (map_id, seen["seq"]))
-            connection.send({"t": "ack", "re": request_id, "map": map_id, "batch_id": batch_id, "seq": seen["seq"],
-                             "stamped": json.loads(row["stamped"]) if row else {}})
+            outgoing.append(Outgoing({"t": "ack", "re": request_id, "map": map_id, "batch_id": batch_id,
+                                      "seq": seen["seq"], "stamped": json.loads(row["stamped"]) if row else {}},
+                                     to=connection))
             return
         if role not in EDIT_ROLES:
             reject("read_only", "You can no longer edit this map.")
             return
-        status = self.status_of(map_id, connection.account_id)
+        status = self._known(("status", map_id, account_id), lambda: self.status_of(map_id, account_id))
         if status.get("state") in ("read_only", "deleted"):
             reject("read_only", status.get("read_only_reason") or "This map is read-only.")
             return
@@ -300,7 +370,7 @@ class Hub:
             reject("forbidden", "Only the owner or a manager can change the naming scheme.")
             return
         state = self.state(map_id)
-        new_keys = {(op.entity, op.key) for op in ops} - set(state.entities)
+        new_keys = {(op.entity, op.key) for op in ops if state.get(op.entity, op.key) is None}
         if len(state.entities) + len(new_keys) > MAX_ENTITIES_PER_MAP:
             reject("too_large", "This map has too many entities.")
             return
@@ -312,9 +382,9 @@ class Hub:
         for op in ops:
             self.clock.observe(op.hlc)
         ops, settled = settle_hole_numbers(state, ops, after)     # a number given twice: the first one keeps it
-        seq, stamped = self.apply(map_id, ops, batch_id, connection.account_id, exclude=connection, settled=settled)
-        connection.send({"t": "ack", "re": request_id, "map": map_id, "batch_id": batch_id, "seq": seq,
-                         "stamped": stamped})
+        seq, stamped = self._apply(map_id, ops, batch_id, account_id, outgoing, exclude=connection, settled=settled)
+        outgoing.append(Outgoing({"t": "ack", "re": request_id, "map": map_id, "batch_id": batch_id, "seq": seq,
+                                  "stamped": stamped}, to=connection))
 
     def _current(self, map_id: str, keys: list[tuple[str, Any]]) -> list[dict]:
         """Return the server's state of the entities behind a conflict, for ``reject.current``."""
@@ -336,6 +406,15 @@ class Hub:
         Returns:
             ``(seq, stamped)``.
         """
+        with self.db.lock:
+            outgoing: list[Outgoing] = []
+            result = self._apply(map_id, ops, batch_id, account_id, outgoing, exclude, settled)
+            self._send_all(outgoing)
+        return result
+
+    def _apply(self, map_id: str, ops: list[Op], batch_id: str, account_id: int | None, outgoing: "list[Outgoing]",
+               exclude: Connection | None = None, settled: dict | None = None) -> tuple[int, dict]:
+        """Do the work of :meth:`apply`; the message for the others goes into ``outgoing``."""
         state = self.state(map_id)
         now = utc_now()
         ops, stamped = stamp_server_times(state, ops, iso(now))
@@ -344,27 +423,81 @@ class Hub:
         effects = state.apply_batch(ops)
         payload = [op.to_json() for op in ops]
         with self.db.transaction():
-            seq = self.seq(map_id) + 1
-            self.db.execute("UPDATE maps SET seq=? WHERE id=?", (seq, map_id))
+            rows = self.db.execute_quietly("UPDATE maps SET seq = seq + 1 WHERE id=? RETURNING seq", (map_id,)).fetchall()
+            seq = rows[0][0] if rows else 1
             for entity, key in dict.fromkeys((op.entity, op.key) for op in ops):
                 entity_state = state.get(entity, key)
                 assert entity_state is not None      # apply_batch stored every entity of the ops
-                self.db.execute("INSERT OR REPLACE INTO entities (map_id, kind, key, state) VALUES (?,?,?,?)",
-                                (map_id, entity, key_text(key), json.dumps(entity_state.to_json())))
-            self.db.execute("INSERT INTO ops (map_id, seq, batch_id, account_id, payload, stamped, received_at) "
-                            "VALUES (?,?,?,?,?,?,?)", (map_id, seq, batch_id, account_id, json.dumps(payload),
-                                                       json.dumps(stamped), iso(now)))
-            self.db.execute("INSERT INTO seen_batches (map_id, batch_id, seq) VALUES (?,?,?)", (map_id, batch_id, seq))
+                self.db.execute_quietly(
+                    "INSERT OR REPLACE INTO entities (map_id, kind, key, state) VALUES (?,?,?,?)",
+                    (map_id, entity, key_text(key), json.dumps(entity_state.to_json())))
+            self.db.execute_quietly(
+                "INSERT INTO ops (map_id, seq, batch_id, account_id, payload, stamped, received_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (map_id, seq, batch_id, account_id, json.dumps(payload), json.dumps(stamped), iso(now)))
+            self.db.execute_quietly("INSERT INTO seen_batches (map_id, batch_id, seq) VALUES (?,?,?)",
+                                    (map_id, batch_id, seq))
             home = next((op for op in ops if op.entity == "setting" and op.key == "home_system" and not op.delete), None)
             if home is not None and any(effect.key == "home_system" and effect.changed for effect in effects):
                 self.db.execute("UPDATE maps SET home_system_id=? WHERE id=?",
                                 (self._home_id(state), map_id))
-        message = {"t": "ops", "map": map_id, "seq": seq, "batch_id": batch_id, "by": account_id, "ops": payload,
-                   "stamped": stamped}
-        for connection in list(self.subscribers.get(map_id, {}).values()):
-            if connection is not exclude:
-                connection.send(message)
+        outgoing.append(Outgoing({"t": "ops", "map": map_id, "seq": seq, "batch_id": batch_id, "by": account_id,
+                                  "ops": payload, "stamped": stamped}, map_id=map_id, exclude=exclude))
         return seq, stamped
+
+    def _send_all(self, outgoing: "list[Outgoing]") -> None:
+        """Send what a group of pushes led to. Everyone gets their messages in order.
+
+        Most sockets on a map get the same messages. Those get them in one piece, which is encoded once.
+        """
+        if len(outgoing) <= 2:             # one push
+            for item in outgoing:
+                if item.to is not None:
+                    item.to.send(item.message)
+                else:
+                    self.broadcast(item.map_id, item.message, item.exclude)
+            return
+        apart = {connection.id: connection for item in outgoing
+                 for connection in (item.to, item.exclude) if connection is not None}
+        versions: dict[tuple[int, int], SharedMessage] = {}         # (place in outgoing, protocol) -> message
+        by_map: dict[str, list[int]] = {}
+        for index, item in enumerate(outgoing):
+            if item.to is None:
+                by_map.setdefault(item.map_id, []).append(index)
+
+        def version_for(index: int, protocol: int) -> SharedMessage:
+            if (index, protocol) not in versions:
+                versions[index, protocol] = SharedMessage(message_for_peer(outgoing[index].message, protocol))
+            return versions[index, protocol]
+
+        for map_id, places in by_map.items():
+            groups: dict[int, SharedGroup] = {}
+            for connection in list(self.subscribers.get(map_id, {}).values()):
+                if connection.id in apart:
+                    continue
+                protocol = connection.protocol
+                if protocol not in groups:
+                    groups[protocol] = SharedGroup([version_for(index, protocol) for index in places])
+                connection.deliver(groups[protocol])
+        for connection in apart.values():
+            messages: list[dict] = []
+            for index, item in enumerate(outgoing):
+                if item.to is connection:
+                    messages.append(message_for_peer(item.message, connection.protocol))
+                elif item.to is None and item.exclude is not connection \
+                        and connection.id in self.subscribers.get(item.map_id, {}):
+                    messages.append(version_for(index, connection.protocol))
+            connection.deliver(SharedGroup(messages))
+
+    def broadcast(self, map_id: str, message: dict, exclude: Connection | None = None) -> None:
+        """Send a message to every socket on a map; it is encoded once for all sockets of a protocol version."""
+        versions: dict[int, SharedMessage] = {}
+        for connection in list(self.subscribers.get(map_id, {}).values()):
+            if connection is exclude:
+                continue
+            if connection.protocol not in versions:
+                versions[connection.protocol] = SharedMessage(message_for_peer(message, connection.protocol))
+            connection.deliver(versions[connection.protocol])
 
     def server_batch(self, map_id: str, ops: list[Op]) -> int | None:
         """Apply ops the server makes itself (auto-prune) and broadcast them to everyone.
@@ -452,8 +585,7 @@ class Hub:
 
     def _broadcast_presence(self, map_id: str, entry: dict) -> None:
         """Send one presence change to every socket on a map (all roles see presence)."""
-        for connection in list(self.subscribers.get(map_id, {}).values()):
-            connection.send({"t": "presence", "map": map_id, **entry})
+        self.broadcast(map_id, {"t": "presence", "map": map_id, **entry})
 
     def expire_presence(self, now: float | None = None) -> int:
         """Drop presence whose socket has been gone 10 minutes; announce characters going AFK.
@@ -483,3 +615,27 @@ class Hub:
                 self._broadcast_presence(map_id, {"char_id": char_id, "name": names[char_id], "system_id": None,
                                                   "at": iso(utc_now()), "afk": False, "state": None})
 
+
+class PushGroup:
+    """Collects the pushes that arrive in one turn of the event loop, so they are saved together."""
+
+    def __init__(self, hub: Hub) -> None:
+        """Collect for a hub."""
+        self.hub = hub
+        self._pushes: list[tuple[Connection, dict]] = []
+
+    def add(self, connection: Connection, message: dict) -> None:
+        """Run a push at the end of this turn of the loop."""
+        self._pushes.append((connection, message))
+        if len(self._pushes) == 1:
+            asyncio.get_running_loop().call_soon(self.run)
+
+    def run(self) -> None:
+        """Run the pushes that are waiting. A socket whose push fails unexpectedly is closed, the others go on."""
+        pushes, self._pushes = self._pushes, []
+        if not pushes:
+            return
+        for connection, error in self.hub.push_all(pushes):
+            log.error("a push failed", exc_info=error)
+            connection.closed = True
+            connection.deliver(None)

@@ -311,6 +311,8 @@ SHIP_COLUMNS = [field.name for field in fields(Ship)]
 STRUCTURE_COLUMNS = [field.name for field in fields(Structure)]
 SYSTEM_COLUMNS = [field.name for field in fields(MapSystem)]
 CONNECTION_COLUMNS = [field.name for field in fields(Connection)]
+CONNECTIONS_SELECT = "SELECT " + ", ".join(CONNECTION_COLUMNS) + " FROM connections"
+SIGNATURES_SELECT = "SELECT " + ", ".join(f'"{column}"' for column in SIGNATURE_COLUMNS) + " FROM signatures"
 # Systems as the app sees them: a local layout override (cloud maps) replaces the shared position.
 SYSTEMS_SELECT = ("SELECT " + ", ".join("coalesce(o.x, s.x) AS x" if column == "x" else
                                        "coalesce(o.y, s.y) AS y" if column == "y" else f"s.{_quoted_name}"
@@ -385,6 +387,46 @@ def _from_row(record_type: type, row: sqlite3.Row | None) -> Any:
     if row is None:
         return None
     return record_type(**{field.name: row[field.name] for field in fields(record_type)})
+
+
+class _Reads:
+    """The systems and connections of a map as last read, with their lookups (see ``Store._reads``)."""
+
+    def __init__(self, version: tuple[int, int, int]) -> None:
+        """Start empty for a state of the database (``Store.version``)."""
+        self.version = version
+        self.lookups = 0                                       # single rows asked for since the last write
+        self.systems: list[MapSystem] | None = None
+        self.system_by_id: dict[int, MapSystem] = {}
+        self.children: dict[int, list[MapSystem]] = {}
+        self.connections: list[Connection] | None = None
+        self.connection_by_id: dict[int, Connection] = {}
+        self.connection_by_ends: dict[tuple[int, int], Connection] = {}
+        self.connections_of: dict[int, list[Connection]] = {}
+
+    def set_systems(self, systems: list[MapSystem]) -> None:
+        """Keep every system of the map."""
+        self.systems = systems
+        self.system_by_id = {system.id: system for system in systems}
+        for system in systems:
+            if system.parent_id is not None:
+                self.children.setdefault(system.parent_id, []).append(system)
+        for children in self.children.values():      # as SQLite orders them: no number first
+            children.sort(key=lambda child: (child.hole_index is not None, child.hole_index or 0))
+
+    def set_connections(self, connections: list[Connection]) -> None:
+        """Keep every connection of the map."""
+        self.connections = connections
+        for connection in connections:
+            self.connection_by_id[connection.id] = connection
+            self.connection_by_ends[(connection.system_a, connection.system_b)] = connection
+            self.connections_of.setdefault(connection.system_a, []).append(connection)
+            self.connections_of.setdefault(connection.system_b, []).append(connection)
+
+
+# After this many single rows without a write in between, the whole table is read and kept: a view that
+# asks for every system one by one reads it once, a batch that writes between its lookups doesn't reread it.
+LOOKUPS_BEFORE_READING_ALL = 8
 
 
 def _check_columns(changes: dict, allowed: list[str], table: str) -> None:
@@ -535,6 +577,55 @@ class Store:
         self._pending: dict[tuple[str, Any], Change] = {}
         self._action: Action | None = None
         self.layout_local = False         # True on a cloud map: dragging a node only moves it here
+        self._rollbacks = 0               # how often rows were changed back; SQLite doesn't count those
+        self._kept = _Reads((-1, -1, -1))
+
+    # ------------------------------------------------------------ what was read
+    @property
+    def version(self) -> tuple[int, int, int]:
+        """A value that changes with every row written to the map (never the same after a write or a rollback).
+
+        SQLite counts them itself: the rows written through this connection, past the Store's own methods too
+        (``LocalReplica``), and the commits of other connections to the file (another thread, another process).
+        """
+        return self.database.total_changes, self.database.execute("PRAGMA data_version").fetchone()[0], self._rollbacks
+
+    def _reads(self) -> _Reads:
+        """Return the kept rows, empty again if anything was written since.
+
+        The records in them are shared by everyone who asks: read them, never change them.
+        """
+        version = self.version
+        if self._kept.version != version:
+            self._kept = _Reads(version)
+        return self._kept
+
+    def _forget_reads(self) -> None:
+        """Drop the kept rows: a rollback changes rows back without counting as a write."""
+        self._rollbacks += 1
+        self._kept = _Reads((-1, -1, -1))
+
+    def _all_systems(self, looking_up: bool = False) -> _Reads | None:
+        """Return the kept rows with every system read, or None while a single lookup should ask SQLite."""
+        reads = self._reads()
+        if reads.systems is None:
+            if looking_up:
+                reads.lookups += 1
+                if self._depth or reads.lookups <= LOOKUPS_BEFORE_READING_ALL:
+                    return None
+            reads.set_systems([MapSystem(*row) for row in self.database.execute(SYSTEMS_SELECT)])
+        return reads
+
+    def _all_connections(self, looking_up: bool = False) -> _Reads | None:
+        """Return the kept rows with every connection read, or None while a single lookup should ask SQLite."""
+        reads = self._reads()
+        if reads.connections is None:
+            if looking_up:
+                reads.lookups += 1
+                if self._depth or reads.lookups <= LOOKUPS_BEFORE_READING_ALL:
+                    return None
+            reads.set_connections([Connection(*row) for row in self.database.execute(CONNECTIONS_SELECT)])
+        return reads
 
     def _columns(self, table: str) -> set[str]:
         """Return the column names a table has now (empty if the table doesn't exist)."""
@@ -595,6 +686,7 @@ class Store:
             self.database.commit()
         except BaseException:
             self.database.rollback()
+            self._forget_reads()
             action.changes = []
             raise
         finally:
@@ -761,16 +853,22 @@ class Store:
     def system(self, system_id: int) -> MapSystem | None:
         """Return a mapped system, or None if it isn't on the map (a local layout override applies)."""
         _check_system_id(system_id)
-        return _from_row(MapSystem, self.database.execute(f"{SYSTEMS_SELECT} WHERE s.id=?",
-                                                          (system_id,)).fetchone())
+        if (reads := self._all_systems(looking_up=True)) is not None:
+            return reads.system_by_id.get(system_id)
+        row = self.database.execute(f"{SYSTEMS_SELECT} WHERE s.id=?", (system_id,)).fetchone()
+        return MapSystem(*row) if row else None
 
     def systems(self) -> list[MapSystem]:
         """Return every system on the map (local layout overrides apply)."""
-        return [_from_row(MapSystem, row) for row in self.database.execute(SYSTEMS_SELECT)]
+        reads = self._all_systems()
+        assert reads is not None and reads.systems is not None
+        return list(reads.systems)
 
     def has_system(self, system_id: int) -> bool:
         """Return whether a system is on the map."""
         _check_system_id(system_id)
+        if (reads := self._all_systems(looking_up=True)) is not None:
+            return system_id in reads.system_by_id
         return self.database.execute("SELECT 1 FROM systems WHERE id=?", (system_id,)).fetchone() is not None
 
     def add_system(self, system_id: int, **values: Any) -> MapSystem:
@@ -879,7 +977,9 @@ class Store:
     def children(self, system_id: int) -> list[MapSystem]:
         """Return the systems whose parent is ``system_id``, ordered by hole index."""
         _check_system_id(system_id)
-        return [_from_row(MapSystem, row) for row in self.database.execute(
+        if (reads := self._all_systems(looking_up=True)) is not None:
+            return list(reads.children.get(system_id, ()))
+        return [MapSystem(*row) for row in self.database.execute(
             f"{SYSTEMS_SELECT} WHERE s.parent_id=? ORDER BY s.hole_index", (system_id,))]
 
     # ------------------------------------------------------------ aliases
@@ -921,21 +1021,27 @@ class Store:
     # ------------------------------------------------------------ connections
     def connections(self) -> list[Connection]:
         """Return every connection on the map."""
-        return [_from_row(Connection, row) for row in self.database.execute("SELECT * FROM connections")]
+        reads = self._all_connections()
+        assert reads is not None and reads.connections is not None
+        return list(reads.connections)
 
     def connection(self, system_a: int, system_b: int) -> Connection | None:
         """Return the connection between two systems (in either order), or None."""
         _check_system_id(system_a, "system_a")
         _check_system_id(system_b, "system_b")
         low, high = min(system_a, system_b), max(system_a, system_b)
-        return _from_row(Connection, self.database.execute(
-            "SELECT * FROM connections WHERE system_a=? AND system_b=?", (low, high)).fetchone())
+        if (reads := self._all_connections(looking_up=True)) is not None:
+            return reads.connection_by_ends.get((low, high))
+        row = self.database.execute(f"{CONNECTIONS_SELECT} WHERE system_a=? AND system_b=?", (low, high)).fetchone()
+        return Connection(*row) if row else None
 
     def connection_by_id(self, connection_id: int) -> Connection | None:
         """Return a connection by its row ID, or None."""
         require_integer(connection_id, "connection_id", minimum=1)
-        return _from_row(Connection, self.database.execute("SELECT * FROM connections WHERE id=?",
-                                                           (connection_id,)).fetchone())
+        if (reads := self._all_connections(looking_up=True)) is not None:
+            return reads.connection_by_id.get(connection_id)
+        row = self.database.execute(f"{CONNECTIONS_SELECT} WHERE id=?", (connection_id,)).fetchone()
+        return Connection(*row) if row else None
 
     def remove_unlinked_systems(self, system_ids: Collection[int], keep: Collection[int | None]) -> list[int]:
         """Remove the systems among ``system_ids`` that a connection no longer holds on the map.
@@ -966,8 +1072,10 @@ class Store:
     def connections_of_system(self, system_id: int) -> list[Connection]:
         """Return every connection that ends in ``system_id``."""
         _check_system_id(system_id)
-        return [_from_row(Connection, row) for row in self.database.execute(
-            "SELECT * FROM connections WHERE system_a=? OR system_b=?", (system_id, system_id))]
+        if (reads := self._all_connections(looking_up=True)) is not None:
+            return list(reads.connections_of.get(system_id, ()))
+        return [Connection(*row) for row in self.database.execute(
+            f"{CONNECTIONS_SELECT} WHERE system_a=? OR system_b=?", (system_id, system_id))]
 
     def add_connection(self, system_a: int, system_b: int, **values: Any) -> Connection:
         """Connect two systems; an existing connection is returned unchanged.
@@ -1121,8 +1229,8 @@ class Store:
     def signatures(self, system_id: int) -> list[Signature]:
         """Return the signatures and anomalies of a system, ordered by signature ID."""
         _check_system_id(system_id)
-        return [_from_row(Signature, row) for row in self.database.execute(
-            "SELECT * FROM signatures WHERE system_id=? ORDER BY signature_id", (system_id,))]
+        return [Signature(*row) for row in self.database.execute(
+            f"{SIGNATURES_SELECT} WHERE system_id=? ORDER BY signature_id", (system_id,))]
 
     def signature(self, system_id: int, signature_id: str) -> Signature | None:
         """Return one signature, or None."""
@@ -1218,6 +1326,13 @@ class Store:
         return [_from_row(Ship, row) for row in self.database.execute(
             "SELECT * FROM ships WHERE system_id=? ORDER BY category DESC, group_name, type_name, ship_key",
             (system_id,))]
+
+    def all_ships(self) -> dict[int, list[Ship]]:
+        """Return the ships of every system that has any, by system ID."""
+        ships: dict[int, list[Ship]] = {}
+        for row in self.database.execute("SELECT * FROM ships"):
+            ships.setdefault(row["system_id"], []).append(_from_row(Ship, row))
+        return ships
 
     def replace_ships(self, system_id: int, ships: list[Ship]) -> int:
         """Make the ships of a system exactly ``ships``: the ones not in the list are deleted.
@@ -1447,6 +1562,10 @@ class Store:
         _check_system_id(system_id)
         return _from_row(ZkillStats, self.database.execute("SELECT * FROM zkill WHERE system_id=?",
                                                            (system_id,)).fetchone())
+
+    def all_zkill_stats(self) -> dict[int, ZkillStats | None]:
+        """Return the cached zKill counts of every system that has them, by system ID."""
+        return {row["system_id"]: _from_row(ZkillStats, row) for row in self.database.execute("SELECT * FROM zkill")}
 
     def set_zkill_stats(self, stats: ZkillStats) -> ZkillStats:
         """Store zKill activity, replacing what was cached for that system.

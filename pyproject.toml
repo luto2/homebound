@@ -29,6 +29,7 @@ dev = [
     "pytest-cov>=7",
     "homebound[server]",
     "mypy>=2.4.1",
+    "pytest-xdist>=3.9.0",
 ]
 packaging = ["pyinstaller>=6.16"]
 

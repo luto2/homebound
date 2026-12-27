@@ -5,6 +5,8 @@ killmail_time gives kills 1h / 24h, pod kills 1h and last kill age; victim, atta
 rows of the activity list (ships, value, NPC / solo).
 Max one request per REQUEST_INTERVAL seconds, cached in the map DB for CACHE_LIFETIME.
 """
+from __future__ import annotations
+
 import queue
 import sqlite3
 import threading
@@ -12,12 +14,14 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
-
-import httpx
+from typing import TYPE_CHECKING
 
 from .http import BackgroundFetcher, make_client, parse_utc
 from .mapdb.store import KillSummary, Store, ZkillStats, utc_now_iso
 from .validation import require_integer, require_text, require_type
+
+if TYPE_CHECKING:
+    import httpx
 
 API_URL = "https://zkillboard.com/api/kills/solarSystemID/{}/pastSeconds/86400/"
 CACHE_LIFETIME = timedelta(minutes=10)
@@ -256,6 +260,7 @@ class ZkillFetcher(BackgroundFetcher):
         Returns:
             True if new stats were stored.
         """
+        import httpx                       # on first use: it takes long to load
         try:
             response = client.get(API_URL.format(system_id))
             if response.status_code == 429:

@@ -12,7 +12,6 @@ to systems that don't exist, cycles and taken ``(parent_id, hole_index)`` slots 
 to reach the server wins, plan §3 "Structural fields"). The same rule settles hole numbers given
 twice in one system (:func:`settle_hole_numbers`).
 """
-import copy
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -85,7 +84,9 @@ def apply_op(state: EntityState | None, op: Op) -> tuple[EntityState, Effect]:
     Returns:
         ``(new state, effect)``. The input state isn't changed.
     """
-    new = copy.deepcopy(state) if state is not None else EntityState()
+    # the values themselves are never changed in place, so copying the two dicts is enough
+    new = (EntityState(dict(state.fields), dict(state.clocks), state.alive, state.dead) if state is not None
+           else EntityState())
     existed = new.exists
     op_stamp = op.stamp
     changed: dict[str, Any] = {}
@@ -124,6 +125,34 @@ class MapState:
     def __init__(self, entities: dict[tuple[str, Any], EntityState] | None = None) -> None:
         """Start from the given entities (empty by default)."""
         self.entities: dict[tuple[str, Any], EntityState] = dict(entities or {})
+        self._system_ids: set[int] = set()                  # every system seen, deleted ones too
+        self._signature_keys: dict[int, set[tuple]] = {}     # every signature seen, by its system
+        for entity, key in self.entities:
+            self._index(entity, key)
+
+    def _index(self, entity: str, key: Any) -> None:
+        """Note a new entity in the lookups."""
+        if entity == "system":
+            self._system_ids.add(key)
+        elif entity == "signature":
+            self._signature_keys.setdefault(key[0], set()).add(key)
+
+    def system_ids(self) -> set[int]:
+        """Return the ID of every system ever seen, deleted ones too."""
+        return self._system_ids
+
+    def signature_keys(self, system_id: int) -> set[tuple]:
+        """Return the key of every signature ever seen in a system, deleted ones too."""
+        return self._signature_keys.get(system_id, set())
+
+    def signatures_of(self, system_id: int) -> list[tuple[tuple, EntityState]]:
+        """Return the signatures ever seen in a system with their keys, deleted ones too."""
+        return [(key, state) for key in sorted(self.signature_keys(system_id))
+                if (state := self.get("signature", key)) is not None]
+
+    def all_systems(self) -> list[tuple[int, EntityState]]:
+        """Return every system ever seen with its ID, deleted ones too."""
+        return [(key, state) for key in self.system_ids() if (state := self.get("system", key)) is not None]
 
     def get(self, entity: str, key: Any) -> EntityState | None:
         """Return an entity's state, or None if it was never seen."""
@@ -136,7 +165,10 @@ class MapState:
 
     def apply(self, op: Op) -> Effect:
         """Merge one op and return its effect."""
-        state, effect = apply_op(self.get(op.entity, op.key), op)
+        before = self.get(op.entity, op.key)
+        state, effect = apply_op(before, op)
+        if before is None:
+            self._index(op.entity, op.key)
         self.entities[(op.entity, op.key)] = state
         return effect
 
@@ -150,14 +182,39 @@ class MapState:
 
     def live_systems(self) -> dict[int, EntityState]:
         """Return the live systems by ID."""
-        return {key: state for (entity, key), state in self.entities.items() if entity == "system" and state.exists}
+        return {key: state for key, state in self.all_systems() if state.exists}
 
-    def overlay(self) -> "MapState":
-        """Return a copy to try a batch on without touching this state.
+    def overlay(self) -> "Overlay":
+        """Return this state to try a batch on without touching it.
 
         The entities themselves are shared: :func:`apply_op` never changes one, it returns a new one.
         """
-        return MapState(self.entities)
+        return Overlay(self)
+
+
+class Overlay(MapState):
+    """A map state with changes on top of another one, which stays as it is. ``entities`` holds only the changes."""
+
+    def __init__(self, base: MapState) -> None:
+        """Start without changes."""
+        super().__init__()
+        self.base = base
+
+    def get(self, entity: str, key: Any) -> EntityState | None:
+        """Return an entity's state: the changed one, else the one below."""
+        return self.entities.get((entity, key)) or self.base.get(entity, key)
+
+    def system_ids(self) -> set[int]:
+        """Return the ID of every system ever seen, deleted ones too."""
+        return self.base.system_ids() | self._system_ids
+
+    def signature_keys(self, system_id: int) -> set[tuple]:
+        """Return the key of every signature ever seen in a system, deleted ones too."""
+        return self.base.signature_keys(system_id) | super().signature_keys(system_id)
+
+    def visible(self) -> dict[tuple[str, Any], dict]:
+        """Return the live entities with their field values."""
+        return {key: dict(state.fields) for key, state in (self.base.entities | self.entities).items() if state.exists}
 
 
 # ---------------------------------------------------------------- server-side checks
@@ -195,18 +252,20 @@ def check_batch(state: MapState, ops: list[Op], system_exists: Callable[[int], b
                     raise BatchRejected("invalid", f"{system_id} is not a solar system")
     after = state.overlay()
     effects = after.apply_batch(ops)
-    systems = after.live_systems()
     touched = {(op.entity, op.key) for op in ops if not op.delete}
     for entity, key in touched:
         if not after.live(entity, key):
             continue   # an update to something deleted: merged, but nothing to check
         ends = (key if entity == "connection" else (key[0],) if entity in ("signature", "ship") else ())
-        missing = [end for end in ends if end not in systems]
+        missing = [end for end in ends if not after.live("system", end)]
         if missing:
             raise BatchRejected("conflict", f"{entity} {key} refers to a system that isn't on the map",
                                 [("system", end) for end in missing] + [(entity, key)])
     moved = {effect.key for effect in effects
-             if effect.entity == "system" and (PLACEMENT in effect.changed) and effect.key in systems}
+             if effect.entity == "system" and (PLACEMENT in effect.changed) and after.live("system", effect.key)}
+    if not moved:
+        return after
+    systems = after.live_systems()
     slots: dict[tuple[int, int], int] = {}
     for system_id, system in systems.items():
         parent, hole = system.placement
@@ -215,6 +274,7 @@ def check_batch(state: MapState, ops: list[Op], system_exists: Callable[[int], b
         if system_id in moved:
             continue
         slots[(parent, hole)] = system_id
+    without_loop: set[int] = set()
     for system_id in sorted(moved):
         parent, hole = systems[system_id].placement
         if parent is None:
@@ -228,7 +288,7 @@ def check_batch(state: MapState, ops: list[Op], system_exists: Callable[[int], b
                 raise BatchRejected("conflict", f"hole {hole} of {parent} is already mapped",
                                     [("system", system_id), ("system", holder)])
             slots[(parent, hole)] = system_id
-        if _has_cycle(systems, system_id):
+        if _has_cycle(systems, system_id, without_loop):
             raise BatchRejected("conflict", f"placing {system_id} under {parent} makes a loop",
                                 [("system", system_id), ("system", parent)])
     return after
@@ -272,24 +332,25 @@ def settle_hole_numbers(state: MapState, ops: list[Op], after: MapState | None =
     holes: dict[int, dict[int, int]] = {system_id: {} for system_id in systems}      # live children -> hole
     links: dict[tuple[int, int], str | None] = {}                                     # (system, child) -> its sig
     highest = dict.fromkeys(systems, 0)                                               # every number seen, dead too
-    for (entity, key), entity_state in after.entities.items():
-        values = entity_state.fields
-        if entity == "signature" and key[0] in systems and values.get("hole_index"):
-            highest[key[0]] = max(highest[key[0]], values["hole_index"])
-            if entity_state.exists:
-                numbers[key[0]][key[1]] = values["hole_index"]
-        elif entity == "system":
-            parent, hole = entity_state.placement
-            if parent in systems and hole:
-                highest[parent] = max(highest[parent], hole)
+    for system_id in systems:
+        for signature_key, entity_state in after.signatures_of(system_id):
+            if number := entity_state.fields.get("hole_index"):
+                highest[system_id] = max(highest[system_id], number)
                 if entity_state.exists:
-                    holes[parent][key] = hole
-            if key in systems:
-                highest[key] = max(highest[key], values.get("next_hole") or 0)
-        elif entity == "connection" and entity_state.exists:
-            for end, other, name in ((key[0], key[1], "signature_a"), (key[1], key[0], "signature_b")):
-                if end in systems:
-                    links[(end, other)] = values.get(name)
+                    numbers[system_id][signature_key[1]] = number
+    for key, entity_state in after.all_systems():
+        parent, hole = entity_state.placement
+        if parent in systems and hole:
+            highest[parent] = max(highest[parent], hole)
+            if entity_state.exists:
+                holes[parent][key] = hole
+        if key in systems:
+            highest[key] = max(highest[key], entity_state.fields.get("next_hole") or 0)
+    for system_id, children in holes.items():
+        for child in children:         # the sig a hole hangs off, if the two are connected
+            ends = (min(system_id, child), max(system_id, child))
+            if (link := after.get("connection", ends)) is not None and link.exists:
+                links[(system_id, child)] = link.fields.get("signature_a" if system_id == ends[0] else "signature_b")
     settled: dict[str, dict] = {}
     raised: dict[int, int] = {}
     ops = list(ops)
@@ -345,14 +406,19 @@ def referenced_systems(op: Op) -> list[int]:
     return ids
 
 
-def _has_cycle(systems: dict[int, EntityState], start: int) -> bool:
-    """Return whether following parents from ``start`` comes back to a system already seen."""
-    seen, current = set(), start
-    while current is not None and current in systems:
+def _has_cycle(systems: dict[int, EntityState], start: int, without_loop: set[int]) -> bool:
+    """Return whether following parents from ``start`` comes back to a system already seen.
+
+    ``without_loop`` holds systems known to lead to no loop, so a long chain is walked once; more are added.
+    """
+    seen: set[int] = set()
+    current: int | None = start
+    while current is not None and current in systems and current not in without_loop:
         if current in seen:
             return True
         seen.add(current)
         current = systems[current].placement[0]
+    without_loop |= seen
     return False
 
 

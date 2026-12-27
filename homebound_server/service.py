@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 
 from homebound.sync.merge import BatchRejected, MapState, check_batch
-from homebound.sync.protocol import PROTOCOL, InvalidOp, batch_from_json
+from homebound.sync.protocol import MAX_BATCH_OPS, MAX_ENTITIES_PER_MAP, PROTOCOL, InvalidOp, batch_from_json
 from homebound.universe.db import Universe, load_universe
 
 from .access import Access
@@ -236,7 +236,7 @@ class Service:
         else:
             payer_id = self.maps.payer_for_account(account_id)
         try:
-            parsed = batch_from_json(ops, client_id) if ops else []
+            parsed = batch_from_json(ops, client_id, MAX_ENTITIES_PER_MAP) if ops else []
         except InvalidOp as error:
             raise MapError("invalid", str(error)) from error
         if self.hub.clock_ahead(parsed):
@@ -251,8 +251,14 @@ class Service:
         if how == "trial":
             self.billing.start_trial(account_id, payer_id)
         seq = 0
-        for start in range(0, len(parsed), 500):
-            seq, _ = self.hub.apply(map_id, parsed[start:start + 500], "upload-" + uuid.uuid4().hex, account_id)
+        try:
+            with self.db.transaction():            # all of it or nothing
+                for start in range(0, len(parsed), MAX_BATCH_OPS):
+                    seq, _ = self.hub.apply(map_id, parsed[start:start + MAX_BATCH_OPS], "upload-" + uuid.uuid4().hex,
+                                            account_id)
+        except BaseException:
+            self.hub.states.pop(map_id, None)      # load what is in the database again
+            raise
         self.billing.settle(payer_id)
         return {"map_id": map_id, "seq": seq, "billing": how}
 

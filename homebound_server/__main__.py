@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import sys
+from typing import Any
 
 from homebound.sync.protocol import MAX_MESSAGE_BYTES
 
@@ -31,6 +32,12 @@ def set_up_logging() -> None:
     logging.getLogger("uvicorn.access").addFilter(HideQuery())
 
 
+UVICORN_OPTIONS: dict[str, Any] = {
+    "proxy_headers": True, "forwarded_allow_ips": "127.0.0.1",
+    "ws_max_size": 2 * MAX_MESSAGE_BYTES,       # the app answers too_large up to here, uvicorn hangs up above
+    "ws": "homebound_server.frames:SharedFrameProtocol"}
+
+
 def serve(options: argparse.Namespace) -> int:
     """Run the server with its background jobs."""
     import uvicorn
@@ -54,8 +61,7 @@ def serve(options: argparse.Namespace) -> int:
     app.router.lifespan_context = lifespan
     if config.dev:
         logging.getLogger("homebound.server").info("dev mode: fake SSO at %s/dev/sso", config.base_url)
-    uvicorn.run(app, host=options.host, port=options.port, proxy_headers=True, forwarded_allow_ips="127.0.0.1",
-                ws_max_size=2 * MAX_MESSAGE_BYTES)       # the app answers too_large up to here, uvicorn hangs up above
+    uvicorn.run(app, host=options.host, port=options.port, **UVICORN_OPTIONS)
     return 0
 
 
