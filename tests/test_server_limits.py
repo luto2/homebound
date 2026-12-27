@@ -20,10 +20,11 @@ from homebound.mapdb.store import Store
 from homebound.sync.hlc import format_hlc
 from homebound.sync.merge import EntityState, MapState
 from homebound.validation import is_time
-from homebound_server import app as app_module, frames as frames_module, hub as hub_module
+from homebound_server import app as app_module, esi as esi_module, frames as frames_module, hub as hub_module
 from homebound_server.__main__ import UVICORN_OPTIONS
 from homebound_server.app import create_app, network_of
 from homebound_server.frames import SharedFrameProtocol
+from homebound_server.maps import MapError
 from server_helpers import Harness, Socket, free_port, run_app, setup_map, system_op
 
 
@@ -292,6 +293,48 @@ def test_a_session_can_change_only_so_much_a_minute(monkeypatch) -> None:
     stolen = next(each["id"] for each in listed["sessions"] if each["id"] != listed["current"])
     assert harness.api("DELETE", f"/api/sessions/{stolen}", other).status_code == 200
     assert harness.api("GET", "/api/account", kira).status_code == 401
+
+
+def test_an_account_can_have_only_so_many_names_looked_up_a_minute(monkeypatch) -> None:
+    """Also with a second session: each lookup is a request to EVE, which counts errors for the whole server."""
+    monkeypatch.setattr(app_module, "LOOKUPS_PER_MINUTE", 3)
+    harness = Harness()
+    map_id, kira, _ = setup_map(harness)
+    again, path = harness.login(91000001, "Kira"), f"/api/maps/{map_id}/access"
+    codes = [harness.api("POST", path, token, json={"kind": "char", "value": str(91000001 + number)}).status_code
+             for number, token in enumerate((kira, again, kira, again))]
+    assert codes == [200, 200, 200, 429]
+
+
+def test_players_cannot_use_up_the_errors_eve_allows(monkeypatch) -> None:
+    """EVE answers nobody at an address after 100 errors a minute; the jobs need the rest."""
+    left, clock = iter([80, 60, 59]), [1000.0]
+    monkeypatch.setattr(esi_module.time, "monotonic", lambda: clock[0])
+    eve = esi_module.Eve("id", "secret", "https://sync.example/sso/callback")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        remaining = next(left, None)
+        if remaining is None:
+            return httpx.Response(420)
+        return httpx.Response(404, headers={"X-ESI-Error-Limit-Remain": str(remaining), "X-ESI-Error-Limit-Reset": "30"})
+    eve.http = httpx.Client(transport=httpx.MockTransport(answer), event_hooks=eve.http.event_hooks)
+    harness = Harness()
+    harness.service.eve = eve
+    codes = []
+    for _ in range(3):
+        with pytest.raises(MapError) as refused:
+            harness.service.find_subject("char", "5")
+        codes.append((refused.value.code, "busy" in refused.value.detail))
+    assert codes == [("unavailable", False), ("unavailable", False), ("unavailable", True)]
+    clock[0] += 31                                                  # the allowance starts anew
+    assert eve.players_may_ask()
+    next(left)
+    with pytest.raises(httpx.HTTPStatusError):
+        eve.names([5])                                              # 420: nothing at all for a minute
+    clock[0] += 59
+    assert not eve.players_may_ask()
+    clock[0] += 2
+    assert eve.players_may_ask()
 
 
 def test_a_session_can_read_only_so_much_a_minute(monkeypatch) -> None:

@@ -325,6 +325,8 @@ class Service:
         value = (value or "").strip()
         if not value or len(value) > 100:
             raise MapError("invalid", "Give a name or an ID.")
+        if not self.eve.players_may_ask():
+            raise MapError("unavailable", "EVE's name lookup is busy. Please try again in a minute.")
         try:
             if value.isdecimal():
                 subject_id = int(value)

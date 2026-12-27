@@ -23,6 +23,7 @@ SSO_KEYS = "https://login.eveonline.com/oauth/jwks"
 SSO_ISSUERS = ("https://login.eveonline.com", "login.eveonline.com")
 CLOCK_SKEW_SECONDS = 60
 ESI = "https://esi.evetech.net/latest"
+ERRORS_KEPT = 60                                 # of the error answers EVE allows an address a minute (100), for the jobs
 NPC_CORP_IDS = range(1_000_000, 2_000_000)       # NPC corporations have IDs in this range
 # what the receiving character's one-time admin link asks for: read payments, read map-limit
 # requests, send receipts
@@ -98,7 +99,22 @@ class Eve:
         """Keep the SSO application's credentials and its registered callback URL."""
         self.client_id, self.client_secret, self.callback = client_id, client_secret, callback
         self.keys: list[dict] = []           # EVE's public keys for its tokens
-        self.http = httpx.Client(timeout=20, headers={"User-Agent": user_agent("sync server; +https://github.com/luto2/homebound")})
+        self.errors_left, self.errors_until = 100, 0.0       # EVE's error allowance as last heard, and when it starts anew
+        self.http = httpx.Client(timeout=20, headers={"User-Agent": user_agent("sync server; +https://github.com/luto2/homebound")},
+                                 event_hooks={"response": [self._count_errors]})
+
+    def _count_errors(self, response: httpx.Response) -> None:
+        """Remember how many error answers EVE still allows; past that it answers nobody at this address."""
+        left = response.headers.get("X-ESI-Error-Limit-Remain", "")
+        refused = response.status_code in (420, 429)
+        if refused or left.isdecimal():
+            seconds = response.headers.get("X-ESI-Error-Limit-Reset", "") or response.headers.get("Retry-After", "")
+            self.errors_left = 0 if refused else int(left)
+            self.errors_until = time.monotonic() + min(int(seconds) if seconds.isdecimal() else 60, 900)
+
+    def players_may_ask(self) -> bool:
+        """Return whether a player's lookup may ask EVE now, or the rest of the error allowance is kept for the jobs."""
+        return self.errors_left > ERRORS_KEPT or time.monotonic() >= self.errors_until
 
     def authorize_url(self, state: str, scopes: str = "") -> str:
         """Return the EVE login page to send the browser to."""
@@ -226,6 +242,10 @@ class FakeEve:
         _, char_id, name = code.split(":", 2)
         return SsoCharacter(int(char_id), name, self.owner_hashes.get(int(char_id), f"hash-{char_id}"),
                             RECEIVER_SCOPES, f"fake-refresh-{char_id}")
+
+    def players_may_ask(self) -> bool:
+        """The fake has no error allowance."""
+        return True
 
     def _check(self) -> None:
         """Raise when the fake is told to fail."""

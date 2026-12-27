@@ -47,6 +47,7 @@ IDLE_SECONDS = 90
 HELLO_SECONDS = 10                        # how long a new socket has to say who it is
 WAITING_SOCKETS_PER_ADDRESS = 20          # sockets of one IP that haven't said it yet
 MAX_BODY_BYTES = 32 * MAX_MESSAGE_BYTES   # a request body: the upload of a whole map
+LOOKUPS_PER_MINUTE = 10                    # names and IDs for access lists that EVE is asked for, per account
 READS_PER_MINUTE = 600                    # the other requests of a session
 CHANGES_PER_MINUTE = 120                  # requests of a session that change something, or export everything
 UPLOADS_PER_HOUR = 20                     # new maps per account
@@ -231,6 +232,7 @@ def create_app(service: Service) -> Starlette:
     uploading: dict[int, Upload] = {}           # oldest first
     # EVE's answers to names on access lists; its own threads, so slow ones don't hold up sign-ins and jobs
     lookups = ThreadPoolExecutor(2, thread_name_prefix="lookup")
+    asked: dict[int, deque] = defaultdict(deque)                 # account -> its recent lookups at EVE
     reads: dict[str, deque] = defaultdict(deque)                 # session -> its other recent requests
     changes: dict[str, deque] = defaultdict(deque)               # session -> recent requests that change something
     sockets: dict[int, set] = defaultdict(set)
@@ -573,6 +575,10 @@ def create_app(service: Service) -> Starlette:
     async def access_add(request, current, body):
         map_id, kind = request.path_params["map_id"], require_type(body.get("kind", ""), str, "kind")
         service.maps.require_role(map_id, current["account_id"], MANAGE_ROLES)
+        hits = hits_of(asked, current["account_id"])
+        if recent(hits) >= LOOKUPS_PER_MINUTE:
+            raise MapError("rate_limited", "Too many names. Please wait a minute and try again.")
+        hits.append(time.monotonic())
         # EVE may take seconds to answer, and everyone else's edits must not wait for that
         subject_id, name = await asyncio.get_running_loop().run_in_executor(
             lookups, service.find_subject, kind, require_type(body.get("value", ""), str, "value"))
