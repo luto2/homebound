@@ -316,7 +316,8 @@ def settle_hole_numbers(state: MapState, ops: list[Op], after: MapState | None =
 
     Returns:
         ``(ops, settled)``: the batch with the changed numbers (and the raised ``next_hole`` of each
-        system concerned), and ``"signature:<key json>" -> {"hole_index": n}`` for the ``ack``.
+        system concerned), and ``"signature:<key json>" -> {"hole_index": n}`` and
+        ``"system:<key json>" -> the raised counters`` for the ``ack``.
     """
     numbered = [index for index, op in enumerate(ops)
                 if op.entity == "signature" and not op.delete and op.fields.get("hole_index")]
@@ -389,6 +390,7 @@ def settle_hole_numbers(state: MapState, ops: list[Op], after: MapState | None =
             if counter < HOLE_EPOCH and mark % HOLE_EPOCH < counter:
                 values["hole_mark"] = mark - mark % HOLE_EPOCH + counter   # the same number in its epoch
             ops.append(Op("system", system_id, values, sender.hlc, sender.client_id))
+            settled[f"system:{key_text(system_id)}"] = values
     return ops, settled
 
 

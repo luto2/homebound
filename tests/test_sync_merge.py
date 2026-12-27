@@ -387,7 +387,8 @@ def test_a_number_another_sig_has_already_goes_to_the_next_free_one() -> None:
     batch = [numbered_sig(1, "BBB-200", 2, 2, 1), numbered_sig(1, "DDD-400", 3, 2, 1)]
     ops, settled = settle(state, batch)
     assert [item.fields["hole_index"] for item in ops[:2]] == [4, 3]           # 2 is taken; 3 is free, so it stays
-    assert settled == {'signature:[1, "BBB-200"]': {"hole_index": 4}}
+    assert settled == {'signature:[1, "BBB-200"]': {"hole_index": 4},
+                       "system:1": {"next_hole": 4, "hole_mark": 4}}             # the sender needs the counters too
     assert (ops[2].entity, ops[2].key, ops[2].fields) == ("system", 1, {"next_hole": 4, "hole_mark": 4})
     state.apply_batch(ops)
     assert state.get("system", 1).fields["next_hole"] == 4

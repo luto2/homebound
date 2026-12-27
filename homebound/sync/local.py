@@ -19,7 +19,7 @@ from ..mapdb.store import (ENTITY_TABLES, ENTITY_WHERE, MAP_SETTING_KEYS, NAMES_
                            key_values, utc_now_iso)
 from .hlc import MAX_COUNTER, HybridClock, format_hlc, parse_hlc
 from .merge import Effect, EntityState, MapState, apply_op
-from .protocol import (FIELDS, LAYOUT_FIELDS, NEEDED, PROTOCOL, InvalidOp, Op, full_ops_for_rows, is_storable,
+from .protocol import (FIELDS, LAYOUT_FIELDS, MAX_FIELDS, NEEDED, PROTOCOL, InvalidOp, Op, full_ops_for_rows, is_storable,
                        key_from_json, key_from_text, key_text, op_from_json, ops_for_peer, ops_from_action, row_key)
 
 log = logging.getLogger(__name__)
@@ -335,17 +335,24 @@ class LocalReplica:
         with self.store.batch(origin="remote") as action:
             sent = self.database.execute("SELECT payload FROM sync_outbox WHERE batch_id=?", (batch_id,)).fetchone()
             self.database.execute("DELETE FROM sync_outbox WHERE batch_id=?", (batch_id,))
-            for text, values in (stamped or {}).items():
+            ops = json.loads(sent[0]) if sent else []     # none: acknowledged before, so nothing is new
+            stamps = {f"{op['e']}:{key_text(key_from_json(op['e'], op['k']))}": f"{op['hlc']}@{op['c']}" for op in ops}
+            for text, values in (stamped or {}).items() if ops else ():
                 entity, key_json = text.split(":", 1)
                 key = key_from_text(key_json)
                 state = self.entity(entity, key)
                 if state is None:
                     continue
-                state.fields.update(values)          # same stamp as our op: only the value changes
+                stamp = stamps.get(text, f"{ops[0]['hlc']}@{ops[0]['c']}")
+                for name, value in values.items():
+                    if (entity, name) in MAX_FIELDS:
+                        state.fields[name] = max(value or 0, state.fields.get(name) or 0)
+                    elif stamp >= state.clocks.get(name, ""):      # not over a newer edit, ours or another member's
+                        state.fields[name], state.clocks[name] = value, stamp
                 self._save_entity(entity, key, state)
                 if state.exists:
                     self._materialise(entity, key, state)
-            if sent and any(op["e"] == "system" and op.get("full") for op in json.loads(sent[0])):
+            if any(op["e"] == "system" and op.get("full") for op in ops):
                 self._fix_placements()              # we added a system: others may have linked something to it
                 self._add_missing_links()
             if seq > self.last_seq + 1:
@@ -425,8 +432,7 @@ class LocalReplica:
             parent, hole = state.placement
             if not placement or (parent is not None and not self.store.has_system(parent)):
                 row = self.store._row("system", key) if self.store.has_system(key) else None
-                parent = None if row is None else row["parent_id"]
-                hole = None if parent is None else hole
+                parent = None if row is None else row["parent_id"]        # without one it keeps its number
             values |= {"parent_id": parent, "hole_index": hole}
         self._write(entity, key, values)
 
@@ -436,18 +442,18 @@ class LocalReplica:
         SQLite picks the systems that are placed differently, so a batch doesn't read the state of the whole map.
         """
         misplaced = self.database.execute(
-            "SELECT s.id, s.parent_id, e.state FROM sync_entities e JOIN systems s ON s.id = CAST(e.key AS INTEGER) "
+            "SELECT s.id, s.parent_id, s.hole_index, e.state FROM sync_entities e JOIN systems s ON s.id = CAST(e.key AS INTEGER) "
             "WHERE e.kind = 'system' AND (s.parent_id IS NOT json_extract(e.state, '$.f.placement[0]') "
             "OR s.hole_index IS NOT json_extract(e.state, '$.f.placement[1]'))").fetchall()
-        for key, shown_parent, text in misplaced:
+        for key, shown_parent, shown_hole, text in misplaced:
             state = EntityState.from_json(json.loads(text))
             parent, hole = state.placement
             if not state.exists:
                 continue
             if parent is None or self.store.has_system(parent):
                 self.store._update_row("system", key, {"parent_id": parent, "hole_index": hole})
-            elif shown_parent is not None:          # every member shows it unplaced until the parent is back
-                self.store._update_row("system", key, {"parent_id": None, "hole_index": None})
+            elif (shown_parent, shown_hole) != (None, hole):      # unplaced until the parent is back, but with its number
+                self.store._update_row("system", key, {"parent_id": None, "hole_index": hole})
 
     def _add_missing_links(self) -> None:
         """Show the connections and sigs of the merged state whose systems have come (back) to the map.

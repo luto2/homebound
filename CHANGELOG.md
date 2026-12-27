@@ -25,6 +25,7 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 - A missed payment no longer costs the other players in the same NPC corp their 7 days of grace.
 - After mapping offline for long, edits could be lost when they built on others that were still being sent. The server now takes them all, in order.
+- Two members' copies of a cloud map could keep different hole numbers for a system after both had scanned it at the same time, or after one deleted the system it hung under.
 - An edit the server refused could stay on your copy of a cloud map if the connection dropped right after.
 - Many security fixes in the app and the server, after a check against the OWASP standard.
 - A map with more than about 150 systems could not be loaded by a new member of a cloud map.

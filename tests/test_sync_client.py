@@ -447,6 +447,7 @@ def test_a_number_given_twice_stays_with_the_sig_that_reached_the_server_first(p
     assert any("BBB-200 is hole 2 now" in text and "number 1" in text for _, text in bob.notices)
     assert not kira.notices
     assert bob.store.system(C5).next_hole == kira.store.system(C5).next_hole == 2
+    assert bob.replica.entity("system", C5).fields == kira.replica.entity("system", C5).fields
     merge_signatures(kira.store, C5, wormhole_scan("CCC-300"))
     assert numbers(kira, C5)["CCC-300"] == 3                     # 2 isn't given again
     pump_all(kira, bob)
@@ -482,6 +483,35 @@ def test_a_system_detached_by_the_other_member_remembers_its_parent(pair) -> Non
     assert (detached.parent_id, detached.hole_index, detached.detached_from) == (None, 1, HOME.id)
     assert bob.replica.outbox() == []                  # local bookkeeping, nothing to send
 
+
+
+def test_a_late_answer_does_not_undo_a_newer_edit(pair) -> None:
+    """The server's number for the first edit arrives after the second one changed it again."""
+    _, _, bob = pair
+    bob.disconnect()
+    merge_signatures(bob.store, C5, wormhole_scan("BBB-200"))
+    time.sleep(0.01)
+    bob.store.update_signature(C5, "BBB-200", hole_index=7)
+    first = bob.replica.outbox()[0]["batch_id"]
+    bob.replica.acknowledge(first, 1, {f'signature:[{C5}, "BBB-200"]': {"hole_index": 2}})
+    assert numbers(bob, C5) == {"BBB-200": 7}
+    assert bob.replica.entity("signature", (C5, "BBB-200")).fields["hole_index"] == 7
+
+
+def test_a_system_moved_under_a_deleted_one_keeps_its_number_for_everyone(pair) -> None:
+    """Kira moves C3 under C5 while Bob, offline, deletes C5: both show C3 without a parent, but with its number."""
+    _, kira, bob = pair
+    kira.store.add_system(C3, parent_id=HOME.id, hole_index=2)
+    pump_all(kira, bob)
+    bob.disconnect()
+    kira.store.update_system(C3, parent_id=C5, hole_index=3)
+    bob.store.remove_system(C5)
+    pump_all(kira)
+    bob.connect()
+    pump_all(kira, bob)
+    pump_all(kira, bob)
+    shown = [(system.parent_id, system.hole_index) for system in (kira.store.system(C3), bob.store.system(C3))]
+    assert shown == [(None, 3), (None, 3)]
 
 
 def local_only(install: Install, work) -> None:
