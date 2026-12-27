@@ -122,15 +122,20 @@ class Connection:
     refused: dict[bytes, str] = field(default_factory=dict)   # refusal_key -> code
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
-    def remember_refusal(self, map_id: str, batch_id: str, code: str) -> None:
+    def remember_refusal(self, map_id: str, batch_id: str, code: str) -> bytes:
         """Keep the answer to a batch, for the case that the app sent it again before it read the answer.
 
         The app forgets a refused batch, so accepting it later would leave its map without the edit. The key is
         a hash: the client chooses how long the names are.
+
+        Returns:
+            The key.
         """
         if len(self.refused) >= MAX_REFUSED:
             self.refused.pop(next(iter(self.refused)))
-        self.refused[refusal_key(map_id, batch_id)] = code
+        key = refusal_key(map_id, batch_id)
+        self.refused[key] = code
+        return key
 
     def send(self, message: dict) -> None:
         """Send a message, without what the client's protocol doesn't know (the version gate)."""
@@ -147,6 +152,7 @@ class Presence:
     at: float                                            # monotonic time of the report
     at_iso: str
     connection_id: str
+    account_id: int = 0
     gone_since: float | None = None                      # its socket closed at this time
     afk_sent: bool = False                               # the AFK change was announced
     state: str | None = None                             # "online" | "recent" | None (not said; protocol 2)
@@ -160,6 +166,7 @@ class Outgoing:
     to: Connection | None = None
     map_id: str = ""
     exclude: Connection | None = None
+    refusal: bytes | None = None                        # what ``to`` remembers because of it
 
 
 class Hub:
@@ -345,6 +352,7 @@ class Hub:
                 return
             connection.maps.add(map_id)
             self.subscribers.setdefault(map_id, {})[connection.id] = connection
+            security_log.info(json.dumps({"event": "joined", "account": connection.account_id, "path": "/ws", "map": map_id}))
             seq = self.seq(map_id)
             first_in_tail = self.db.value("SELECT min(seq) FROM ops WHERE map_id=?", (map_id,), seq + 1)
             if isinstance(last_seq, int) and 0 < last_seq <= seq and last_seq >= first_in_tail - 1:
@@ -448,8 +456,8 @@ class Hub:
                         self._push(connection, message, outgoing)
             except Exception as error:   # noqa: BLE001 - the caller handles it
                 for item in outgoing:                     # they are checked again
-                    if item.to is not None:
-                        item.to.refused.pop(refusal_key(item.message["map"], item.message["batch_id"]), None)
+                    if item.to is not None and item.refusal is not None:
+                        item.to.refused.pop(item.refusal, None)
                 for _, message in pushes:                 # nothing was saved: load what is in the database again
                     if isinstance(message.get("map"), str):
                         self.states.pop(message["map"], None)
@@ -486,8 +494,9 @@ class Hub:
             outgoing.append(Outgoing({"t": "reject", "re": request_id, "map": map_id, "batch_id": batch_id,
                                       "code": code, "detail": detail[:MAX_DETAIL], "current": current or [], **extra}, to=connection))
             # without a role the app sends nothing for this map again
-            if role is not None and isinstance(map_id, str) and isinstance(batch_id, str):
-                connection.remember_refusal(map_id, batch_id, code)
+            if role is not None and isinstance(map_id, str) and isinstance(batch_id, str) \
+                    and refusal_key(map_id, batch_id) not in connection.refused:
+                outgoing[-1].refusal = connection.remember_refusal(map_id, batch_id, code)
 
         if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 64:
             reject("invalid", "bad batch_id")
@@ -749,7 +758,7 @@ class Hub:
         if not connection.requests.allow():
             return
         entry = Presence(char_id, names[char_id], system_id, time.monotonic(), iso(utc_now()), connection.id,
-                         state=state)
+                         connection.account_id, state=state)
         entries[char_id] = entry
         self._broadcast_presence(map_id, self._presence_json(entry))
 
@@ -791,12 +800,12 @@ class Hub:
         return dropped
 
     def drop_presence_of(self, account_id: int, map_id: str) -> None:
-        """Remove a removed member's characters from a map's presence."""
-        names = self.character_names(account_id)
-        for char_id in names:
-            if self.presence.get(map_id, {}).pop(char_id, None) is not None:
-                self._broadcast_presence(map_id, {"char_id": char_id, "name": names[char_id], "system_id": None,
-                                                  "at": iso(utc_now()), "afk": False, "state": None})
+        """Remove a removed member's characters from a map's presence, also one unlinked since it was reported."""
+        entries = self.presence.get(map_id, {})
+        for entry in [entry for entry in entries.values() if entry.account_id == account_id]:
+            del entries[entry.char_id]
+            self._broadcast_presence(map_id, {"char_id": entry.char_id, "name": entry.name, "system_id": None,
+                                              "at": iso(utc_now()), "afk": False, "state": None})
 
 
 class PushGroup:

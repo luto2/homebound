@@ -576,3 +576,25 @@ def test_remembered_refusals_take_little_memory() -> None:
             {"e": "😀" * 400, "k": 1, "f": {}, "hlc": format_hlc(1, 0), "c": "a" * 8}]})
     assert len(link.refused) == hub_module.MAX_REFUSED
     assert len(repr(link.refused).encode()) < 150 * hub_module.MAX_REFUSED
+
+
+def test_a_group_that_fails_keeps_the_refusals_from_before(monkeypatch) -> None:
+    """Their answers went out already."""
+    harness = Harness()
+    map_id, kira, bob = setup_map(harness, role="viewer")
+    hub, db = harness.service.hub, harness.service.db
+    links = [hub_module.Connection(number, letter * 8, lambda message: None) for number, letter in ((1, "a"), (2, "b"))]
+    for link in links:
+        hub.connected(link)
+    late = {"t": "push", "map": map_id, "batch_id": "late", "ops": [system_op(HOME.id, 5000, "b" * 8, full=False, notes="late")]}
+    hub.push_all([(links[1], late)])
+    db.execute("UPDATE members SET role='editor' WHERE account_id=2")
+    push = hub._push
+
+    def fail_for_kira(connection, message, outgoing):
+        if connection is links[0]:
+            raise RuntimeError("broken")
+        push(connection, message, outgoing)
+    monkeypatch.setattr(hub, "_push", fail_for_kira)
+    assert len(hub.push_all([(links[1], late), (links[0], late)])) == 1
+    assert db.value("SELECT count(*) FROM seen_batches WHERE batch_id='late'") == 0

@@ -56,10 +56,10 @@ class Events:
 
     def add(self, kind: str, **payload) -> int:
         """Queue an event."""
-        log.info("admin event %s %s", kind, payload)
         event_id = self.db.execute("INSERT INTO admin_events (kind, payload_json, created_at) VALUES (?,?,?)",
                                    (kind, json.dumps(payload, default=str), iso(utc_now()))).lastrowid
         assert event_id is not None          # an INSERT always sets it
+        log.info("admin event %s, number %d", kind, event_id)         # the details (names, payments) stay in the database
         return event_id
 
     # ------------------------------------------------------------ the event kinds of §17

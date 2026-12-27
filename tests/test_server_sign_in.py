@@ -128,6 +128,10 @@ def test_security_events_name_the_account_but_no_secret(caplog) -> None:
     harness.api("DELETE", f"/api/maps/{map_id}/members/1", bob)
     harness.api("POST", "/api/logout", bob, json={})
     lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    allowed = [line for line in lines if line["event"] == "allowed"]
+    assert {(line["account"], line["method"], line["path"]) for line in allowed} >= {
+        (1, "POST", "/api/maps"), (1, "POST", f"/api/maps/{map_id}/invites"), (2, "POST", "/api/invites/…/accept")}
+    lines = [line for line in lines if line not in allowed]
     assert [line["event"] for line in lines] == ["signed_in", "signed_in", "refused", "refused", "signed_out"]
     assert [line["account"] for line in lines] == [1, 2, None, 2, 2]
     assert lines[3]["code"] == "forbidden"
@@ -159,7 +163,7 @@ def test_refusals_on_sockets_and_devices_signed_out_are_logged(caplog) -> None:
     harness.client.get("/sso/callback?state=made-up&code=x")
     lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
     assert [(line["event"], line["account"], line.get("code")) for line in lines] == [
-        ("refused", 2, "read_only"), ("device_signed_out", 1, None), ("sign_in_refused", None, "invalid")]
+        ("refused", 2, "read_only"), ("device_signed_out", 1, None), ("allowed", 1, None), ("sign_in_refused", None, "invalid")]
 
 
 def test_guessed_link_codes_and_broken_edits_are_logged(caplog) -> None:
@@ -169,9 +173,12 @@ def test_guessed_link_codes_and_broken_edits_are_logged(caplog) -> None:
     map_id, kira, _ = setup_map(harness)
     caplog.clear()
     assert harness.client.get("/login?state=s&link=GUESSED").status_code == 400
+    long_port = harness.client.get("/login?state=s&port=" + "9" * 5000)
+    assert long_port.status_code == 400 and "bad port" in long_port.text
     link = Socket(harness, kira, "a" * 8, protocol=3)
     link.push(map_id, [{"e": "nonsense"}])
     link.close()
     lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
-    assert [(line["event"], line["code"]) for line in lines] == [("sign_in_refused", "unauthorized"), ("refused", "invalid")]
+    assert [(line["event"], line["code"]) for line in lines] == [
+        ("sign_in_refused", "unauthorized"), ("sign_in_refused", "invalid"), ("refused", "invalid")]
     assert "GUESSED" not in caplog.text

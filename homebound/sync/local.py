@@ -73,7 +73,10 @@ class LocalReplica:
         return int(self.meta("last_seq", "0"))
 
     def link(self, map_id: str, server: str, seq: int = 0) -> None:
-        """Make this file a cloud map's local copy."""
+        """Make this file a cloud map's local copy. What it knew of another cloud map, also unsent edits, is dropped."""
+        if self.map_id != map_id:
+            for table in ("sync_meta", "sync_entities", "sync_outbox"):
+                self.database.execute(f"DELETE FROM {table}")
         self.set_meta("map_id", map_id)
         self.set_meta("server", server)
         self.set_meta("last_seq", seq)

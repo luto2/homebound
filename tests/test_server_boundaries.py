@@ -232,7 +232,7 @@ def test_leaving_for_good_is_logged(caplog) -> None:
     kira = harness.login(91000001, "Kira")
     assert harness.api("POST", "/api/account/delete", kira, json={"confirm": "DELETE"}).status_code == 200
     events = [json.loads(record.getMessage())["event"] for record in caplog.records if record.name == "homebound.security"]
-    assert events == ["character_removed", "signed_in", "account_deleted"]
+    assert events == ["character_removed", "allowed", "signed_in", "account_deleted", "allowed"]
 
 
 @pytest.mark.parametrize("change", [{"protocol": True}, {"app": ["1.0.8"]}, {"client_id": 12345678}])
@@ -362,3 +362,75 @@ def test_a_map_deleted_while_the_ceo_changes_gets_no_members(monkeypatch) -> Non
                (map_id, account(harness, member), iso(utc_now())))
     harness.service.purge_old_records(utc_now() + timedelta(days=400))
     assert db.value("SELECT count(*) FROM maps WHERE id=?", (map_id,)) == 0
+
+
+def test_someone_removed_while_they_act_changes_nothing(monkeypatch) -> None:
+    """The job removes the manager between the check of the role and the change: then the removal waits, and ends the invite."""
+    harness = Harness()
+    map_id, _, bob = setup_map(harness, role="manager")
+    maps, bobs = harness.service.maps, account(harness, bob)
+    require = maps.require_role
+
+    def require_then_remove(*arguments):
+        found = require(*arguments)
+        if not job.ident:
+            job.start()
+            job.join(0.2)
+        return found
+    job = threading.Thread(target=lambda: maps.leave(map_id, bobs))
+    monkeypatch.setattr(maps, "require_role", require_then_remove)
+    maps.create_invite(map_id, bobs, "editor")
+    job.join(5)
+    assert maps.role(map_id, bobs) is None and maps.invites(map_id) == []
+
+
+def test_other_requests_that_break_a_rule_are_logged(caplog) -> None:
+    """Not only those without the right to do it."""
+    harness = Harness()
+    map_id, kira, _ = setup_map(harness)
+    caplog.set_level("INFO", "homebound.security")
+    for path, body in ((f"/api/maps/{map_id}/invites", {"role": "editor", "uses": 100_000}), ("/api/account/delete", {})):
+        assert harness.api("POST", path, kira, json=body).status_code == 400
+    link = Socket(harness, kira, "a" * 8)
+    link.send({"t": "ping", "id": "x" * (app_module.MAX_HELLO_BYTES + 1)})
+    link.until("error")
+    link.close()
+    events = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    assert [(event["event"], event["code"]) for event in events] == [("refused", "invalid")] * 3
+
+
+def test_opening_a_map_is_logged(caplog) -> None:
+    """Who saw which map."""
+    harness = Harness()
+    map_id, _, bob = setup_map(harness)
+    link = Socket(harness, bob, "b" * 8)
+    caplog.set_level("INFO", "homebound.security")
+    link.join(map_id)
+    link.close()
+    events = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
+    assert [(event["event"], event["account"], event["map"]) for event in events] == [("joined", account(harness, bob), map_id)]
+
+
+def test_payment_details_stay_out_of_the_log(caplog) -> None:
+    """They are in the database, for the owner of the server."""
+    harness = Harness()
+    caplog.set_level("INFO")
+    harness.service.events.unmatched_donation(91000001, 123456789.0, "for my alt Secret Name")
+    assert "unmatched_donation" in caplog.text
+    assert "Secret Name" not in caplog.text and "123456789" not in caplog.text
+
+
+def test_the_last_position_of_an_unlinked_character_goes_with_the_member() -> None:
+    """The account no longer has the character when it leaves the map."""
+    harness = Harness()
+    map_id, _, bob = setup_map(harness)
+    link = Socket(harness, bob, "b" * 8, protocol=3)
+    link.join(map_id)
+    link.send({"t": "presence", "map": map_id, "char_id": 91000002, "system_id": HOME.id})
+    link.until("presence")
+    hub, bobs = harness.service.hub, account(harness, bob)
+    harness.service.db.execute("DELETE FROM characters WHERE char_id=91000002")
+    assert hub.presence_entries(map_id)
+    harness.service.maps.leave(map_id, bobs)
+    assert hub.presence_entries(map_id) == []
+    link.close()

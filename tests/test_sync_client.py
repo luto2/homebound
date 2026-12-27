@@ -565,3 +565,16 @@ def test_the_upgrade_of_an_old_cloud_map_file_sends_its_bookmark_numbers(pair) -
     pump_all(kira, bob)
     pump_all(kira, bob)
     assert numbers(kira, C5) == numbers(bob, C5) == upgraded
+
+
+def test_a_file_linked_to_another_cloud_map_drops_the_edits_for_the_first(pair) -> None:
+    """They would go to the wrong map."""
+    _, kira, _ = pair
+    kira.disconnect()
+    kira.store.add_system(C3, parent_id=HOME.id, hole_index=2)
+    assert kira.replica.outbox()
+    map_id = kira.replica.map_id
+    kira.replica.link(map_id, "test")
+    assert kira.replica.outbox()                    # the same map again: they stay
+    kira.replica.link("another", "test")
+    assert kira.replica.outbox() == [] and kira.store.has_system(C3)

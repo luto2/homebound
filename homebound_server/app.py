@@ -334,14 +334,14 @@ def create_app(service: Service) -> Starlette:
                 result = handler(request, current, body)
                 if inspect.isawaitable(result):
                     result = await result
+                note("allowed", request, account_id, method=request.method)
                 return result if isinstance(result, Response) else JSONResponse(result)
             except AuthError as problem:
                 note("refused", request, account_id, code=problem.code, method=request.method)
                 status = {"unauthorized": 401, "relogin_due": 401, "invalid": 400}.get(problem.code, 403)
                 return error(problem.code, str(problem), status)
             except (MapError, BillingError) as problem:
-                if problem.code in ("forbidden", "not_member", "rate_limited"):
-                    note("refused", request, account_id, code=problem.code, method=request.method)
+                note("refused", request, account_id, code=problem.code, method=request.method)
                 status = {"not_member": 403, "forbidden": 403, "map_deleted": 404, "unavailable": 503,
                           "rate_limited": 429}.get(problem.code, 400)
                 return error(problem.code, problem.detail, status)
@@ -362,7 +362,7 @@ def create_app(service: Service) -> Starlette:
             return page("Too many logins", "<p>Please wait a minute and try again.</p>", 429)
         query = request.query_params
         try:
-            if not query.get("port", "").isdecimal() and query.get("port"):
+            if query.get("port") and (not query["port"].isdecimal() or len(query["port"]) > 5):
                 raise AuthError("invalid", "bad port")
             port = int(query["port"]) if query.get("port") else None
             state = service.auth.start_login(port, query.get("state", ""), query.get("link"))
@@ -528,8 +528,7 @@ def create_app(service: Service) -> Starlette:
 
     def map_delete(request, current, body):
         map_id = request.path_params["map_id"]
-        service.maps.require_role(map_id, current["account_id"], ("owner",))
-        service.maps.delete(map_id)
+        service.maps.delete(map_id, by=current["account_id"])
         return {"ok": True}
 
     def invites_create(request, current, body):
@@ -845,6 +844,7 @@ def create_app(service: Service) -> Starlette:
                         held_task = asyncio.create_task(run_held(connection))
                     continue
                 if len(text) > MAX_HELLO_BYTES:                 # only edits are long
+                    note_bad("invalid")
                     put({"t": "error", "re": request_id, "code": "invalid"})
                     break
                 pushes.run()                 # the answers keep the order of the messages
