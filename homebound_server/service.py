@@ -32,7 +32,7 @@ from .prune import prune_ops
 
 log = logging.getLogger("homebound.server")
 VERSION = "1.3.1"
-RECEIVER_LINK_MINUTES = 30
+RECEIVER_LINK_MINUTES = 10
 ENDED_SESSION_DAYS = 30
 EXPORT_ENTITIES = 50                      # in one piece of an export
 RETENTION_DAYS = 365           # payment records etc. after an account is deleted (privacy policy §7)
