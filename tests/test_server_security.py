@@ -161,6 +161,25 @@ def test_a_sold_character_gives_the_seller_nothing(harness) -> None:
     assert harness.service.corps.account_in_corp(account_id, 98000777)
 
 
+def test_a_login_that_overlaps_the_corp_check_does_not_hide_a_sale(harness) -> None:
+    """The alt's login code from before the check is traded after it: the sold character still gives nothing."""
+    harness.eve.corps[KIRA], harness.eve.corps[ALT] = 98000001, 98000002
+    token = harness.login(KIRA, "Kira")
+    link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
+    token = harness.login(ALT, "Alt", link=link, token=token)
+    account_id = harness.api("GET", "/api/account", token).json()["account_id"]
+    harness.eve.corps[ALT] = 1000044
+    code = harness.login_code(KIRA, "Kira")
+    assert harness.service.poll_affiliations()["flagged"] == [ALT]
+    token = harness.exchange(code).json()["token"]
+    harness.eve.corps[ALT] = 98000777                               # the buyer's
+    harness.service.poll_affiliations()
+    assert harness.api("GET", "/api/account", token).status_code == 200
+    assert not harness.service.corps.account_in_corp(account_id, 98000777)
+    harness.login(ALT, "Alt")
+    assert harness.service.corps.account_in_corp(account_id, 98000777)
+
+
 def test_a_huge_path_does_not_fill_the_log() -> None:
     """The access line is cut."""
     record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',

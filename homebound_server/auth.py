@@ -245,6 +245,9 @@ class Auth:
                             (token_hash(code or ""), iso(utc_now())))
             if not row or stored_time(row["expires_at"]) < utc_now() or not hmac.compare_digest(row["state"].encode(), state.encode()):
                 raise AuthError("unauthorized", "The login code is invalid or has expired.")
+            # noticed since this login: it may have been another character's, so it proves nothing about these
+            self.db.execute("UPDATE transfer_checks SET quarantined=1 WHERE quarantined=0 AND char_id IN "
+                            "(SELECT char_id FROM characters WHERE account_id=?)", (row["account_id"],))
             return self.create_session(row["account_id"], device)
 
     def create_link_code(self, account_id: int) -> str:
@@ -403,13 +406,14 @@ class Auth:
         """
         flagged, now = [], iso(utc_now())
         for char_id, corp_id in corps.items():
-            row = self.db.one("SELECT account_id, corp_id FROM characters WHERE char_id=?", (char_id,))
-            if not row:
-                continue
-            if row["corp_id"] is not None and is_npc_corp(corp_id) != is_npc_corp(row["corp_id"]):
-                if self.db.execute("INSERT OR IGNORE INTO transfer_checks (char_id) VALUES (?)", (char_id,)).rowcount:
-                    self.db.execute("UPDATE sessions SET relogin_due=1 WHERE account_id=? AND revoked_at IS NULL",
-                                    (row["account_id"],))
-                    flagged.append(char_id)
-            self.db.execute("UPDATE characters SET corp_id=?, corp_checked_at=? WHERE char_id=?", (corp_id, now, char_id))
+            with self.db.transaction():
+                row = self.db.one("SELECT account_id, corp_id FROM characters WHERE char_id=?", (char_id,))
+                if not row:
+                    continue
+                if row["corp_id"] is not None and is_npc_corp(corp_id) != is_npc_corp(row["corp_id"]):
+                    if self.db.execute("INSERT OR IGNORE INTO transfer_checks (char_id) VALUES (?)", (char_id,)).rowcount:
+                        self.db.execute("UPDATE sessions SET relogin_due=1 WHERE account_id=? AND revoked_at IS NULL",
+                                        (row["account_id"],))
+                        flagged.append(char_id)
+                self.db.execute("UPDATE characters SET corp_id=?, corp_checked_at=? WHERE char_id=?", (corp_id, now, char_id))
         return flagged
