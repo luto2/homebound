@@ -1,5 +1,7 @@
 """The sync server in-process: login, sessions, sync, conflicts, roles, billing, prune, presence, corp maps."""
 import json
+import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -7,6 +9,7 @@ import pytest
 from conftest import HOME, UNIVERSE, pick_system
 from homebound.sync.hlc import format_hlc
 from homebound.universe import build_static
+from homebound_server.auth import AuthError
 from homebound_server.billing import map_price, monthly_total
 from homebound_server.config import Config
 from homebound_server.db import iso, parse_iso, utc_now
@@ -782,6 +785,34 @@ def test_the_receiver_link_stores_its_token_once(harness) -> None:
     assert harness.service.receiver() == (95000001, "fake-refresh-95000001")
     again = harness.client.get(f"{link.path}?{link.query}", follow_redirects=False)
     assert again.status_code == 403
+
+
+def test_the_receiver_link_works_once_for_two_requests_at_the_same_moment(harness, monkeypatch) -> None:
+    """Both read the stored state before either has cleared it, unless they take turns."""
+    from urllib.parse import parse_qs, urlparse
+    service = harness.service
+    key = parse_qs(urlparse(service.create_receiver_link()).query)["key"][0]
+    state = parse_qs(urlparse(service.start_receiver_link(key)).query)["state"][0]
+    read, results = service._meta, []
+
+    def slowly(name: str):
+        value = read(name)
+        if name == "receiver_state":
+            time.sleep(0.05)
+        return value
+    monkeypatch.setattr(service, "_meta", slowly)
+
+    def finish() -> None:
+        try:
+            results.append(service.finish_receiver_link(state, "fake:95000001:Billing"))
+        except AuthError as problem:
+            results.append(problem.code)
+    threads = [threading.Thread(target=finish) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == ["Billing", "invalid"]
 
 
 def test_the_receiver_link_refuses_another_character(harness) -> None:

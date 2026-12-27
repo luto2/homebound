@@ -470,8 +470,9 @@ class Service:
             AuthError: ``invalid`` for an expired state, ``forbidden`` for the wrong character or
                 missing scopes.
         """
-        stored = (self._meta("receiver_state") or "").split()
-        self._set_meta("receiver_state", None)
+        with self.db.transaction():            # it works once, also for two requests at the same moment
+            stored = (self._meta("receiver_state") or "").split()
+            self._set_meta("receiver_state", None)
         if len(stored) != 2 or not hmac.compare_digest(stored[0].encode(), state.encode()) or stored_time(stored[1]) < utc_now():
             raise AuthError("invalid", "The login took too long. Make a new link and try again.")
         if not (self.config.token_key or self.config.dev):

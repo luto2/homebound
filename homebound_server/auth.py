@@ -385,12 +385,13 @@ class Auth:
         Raises:
             AuthError: ``invalid`` if it isn't the account's or is its last character.
         """
-        characters = [character["char_id"] for character in self.characters(account_id)]
-        if char_id not in characters:
-            raise AuthError("invalid", "That character isn't linked to this account.")
-        if len(characters) == 1:
-            raise AuthError("invalid", "The last character can't be unlinked; delete the account instead.")
-        self.remove_character(char_id)
+        with self.db.transaction():            # a login on another thread may take a sold character away
+            characters = [character["char_id"] for character in self.characters(account_id)]
+            if char_id not in characters:
+                raise AuthError("invalid", "That character isn't linked to this account.")
+            if len(characters) == 1:
+                raise AuthError("invalid", "The last character can't be unlinked; delete the account instead.")
+            self.remove_character(char_id)
 
     def flag_transfers(self, corps: dict[int, int]) -> list[int]:
         """Record corp lookups; a character that entered or left an NPC corp must log in again (§6).
