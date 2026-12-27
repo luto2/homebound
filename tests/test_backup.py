@@ -694,10 +694,14 @@ def test_restore_settings_keeps_map_list(monkeypatch, tmp_path, qt_application) 
     settings.overlay_opacity = 0.6
     path = state.backup("manual")
     settings.overlay_opacity = 0.8
+    ours = {"sync_server": "https://ours.example", "log_directory": "/ours", "sync_presence": {"map": [1]}, "sync_presence_state": False}
+    for name, value in ours.items():
+        setattr(settings, name, value)
     settings.add_map("Later")
     restored = state.restore_backup(path, [], replace=False, restore_settings=True)
     assert restored == {} and settings.overlay_opacity == 0.6 and "Later" in settings.maps
     assert settings.home_system == HOME.name
+    assert {name: getattr(settings, name) for name in ours} == ours         # a backup from someone else can't change them
     assert any(info.reason == "restore" for info in list_backups())
     assert json.loads(settings_file(tmp_path).read_text())["overlay_opacity"] == 0.6
     state.stop()

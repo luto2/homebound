@@ -558,7 +558,21 @@ def test_a_refused_edit_stays_refused_when_it_comes_again() -> None:
     assert (first["t"], first["code"]) == ("reject", "conflict")
     assert kiras.push(map_id, [{"e": "system", "k": child, "del": True, "hlc": format_hlc(6000, 0), "c": "a" * 8}])["t"] == "ack"
     again = bobs.push(map_id, late, batch_id="late")
-    assert (again["t"], again["code"], again["detail"]) == ("reject", "conflict", first["detail"])
+    assert (again["t"], again["code"]) == ("reject", "conflict")
     assert bobs.push(map_id, late, batch_id="a new try")["t"] == "ack"
     for link in (kiras, bobs):
         link.close()
+
+
+def test_remembered_refusals_take_little_memory() -> None:
+    """However long the names and values are that the client sends."""
+    harness = Harness()
+    map_id, kira, _ = setup_map(harness)
+    link = hub_module.Connection(1, "a" * 8, lambda message: None)
+    harness.service.hub.connected(link)
+    for number in range(hub_module.MAX_REFUSED + 200):
+        batch_id = f"{number:04d}" + "😀" * 60
+        harness.service.hub.push(link, {"t": "push", "map": map_id, "batch_id": batch_id, "ops": [
+            {"e": "😀" * 400, "k": 1, "f": {}, "hlc": format_hlc(1, 0), "c": "a" * 8}]})
+    assert len(link.refused) == hub_module.MAX_REFUSED
+    assert len(repr(link.refused).encode()) < 150 * hub_module.MAX_REFUSED

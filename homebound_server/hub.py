@@ -5,6 +5,7 @@ calls ``connection.send(message)`` for everything addressed to it and the socket
 out. All hub methods run on the server's one event loop.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import sqlite3
@@ -99,6 +100,11 @@ class TokenBucket:
         return True
 
 
+def refusal_key(map_id: object, batch_id: object) -> bytes:
+    """Return a short key for a batch, whatever a client named it."""
+    return hashlib.blake2b(json.dumps([map_id, batch_id]).encode(), digest_size=16).digest()
+
+
 @dataclass
 class Connection:
     """One client socket after ``hello``."""
@@ -113,17 +119,18 @@ class Connection:
     maps: set[str] = field(default_factory=set)
     batches: TokenBucket = field(default_factory=lambda: TokenBucket(BURST))
     requests: TokenBucket = field(default_factory=lambda: TokenBucket(REQUEST_BURST))
-    refused: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)   # (map, batch) -> (code, detail)
+    refused: dict[bytes, str] = field(default_factory=dict)   # refusal_key -> code
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
-    def remember_refusal(self, map_id: str, batch_id: str, code: str, detail: str) -> None:
+    def remember_refusal(self, map_id: str, batch_id: str, code: str) -> None:
         """Keep the answer to a batch, for the case that the app sent it again before it read the answer.
 
-        The app forgets a refused batch, so accepting it later would leave its map without the edit.
+        The app forgets a refused batch, so accepting it later would leave its map without the edit. The key is
+        a hash: the client chooses how long the names are.
         """
         if len(self.refused) >= MAX_REFUSED:
             self.refused.pop(next(iter(self.refused)))
-        self.refused[map_id, batch_id] = code, detail
+        self.refused[refusal_key(map_id, batch_id)] = code
 
     def send(self, message: dict) -> None:
         """Send a message, without what the client's protocol doesn't know (the version gate)."""
@@ -442,7 +449,7 @@ class Hub:
             except Exception as error:   # noqa: BLE001 - the caller handles it
                 for item in outgoing:                     # they are checked again
                     if item.to is not None:
-                        item.to.refused.pop((item.message["map"], item.message["batch_id"]), None)
+                        item.to.refused.pop(refusal_key(item.message["map"], item.message["batch_id"]), None)
                 for _, message in pushes:                 # nothing was saved: load what is in the database again
                     if isinstance(message.get("map"), str):
                         self.states.pop(message["map"], None)
@@ -480,7 +487,7 @@ class Hub:
                                       "code": code, "detail": detail[:MAX_DETAIL], "current": current or [], **extra}, to=connection))
             # without a role the app sends nothing for this map again
             if role is not None and isinstance(map_id, str) and isinstance(batch_id, str):
-                connection.remember_refusal(map_id, batch_id, code, detail[:MAX_DETAIL])
+                connection.remember_refusal(map_id, batch_id, code)
 
         if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 64:
             reject("invalid", "bad batch_id")
@@ -496,8 +503,8 @@ class Hub:
         if role is None:
             reject("not_member")
             return
-        if refused := connection.refused.get((map_id, batch_id)):
-            reject(*refused)
+        if refused := connection.refused.get(refusal_key(map_id, batch_id)):
+            reject(refused, "refused before")
             return
         seen = self.db.one("SELECT seq FROM seen_batches WHERE map_id=? AND batch_id=?", (map_id, batch_id))
         if seen:     # a resend of a batch that was applied: the same ack again

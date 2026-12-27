@@ -350,7 +350,7 @@ def create_app(service: Service) -> Starlette:
                 return error("too_large", status=413)
             except (ValueError, KeyError, TypeError, OverflowError) as problem:
                 note("refused", request, account_id, code="invalid", method=request.method)
-                log.info("bad request to %s: %r", request.url.path, problem)     # the text is for us, not the client
+                log.info("bad request to %s: %.200r", request.url.path[:200], problem)     # the text is for us, not the client
                 return error("invalid", "The request isn't valid.")
         return endpoint
 

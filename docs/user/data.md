@@ -53,7 +53,7 @@ preselected:
   characters stay where they are.
 
 *Also restore settings* (off by default) takes the overlay, naming, zKill and other choices from
-the backup. The list of maps stays as it is. Settings closes afterwards so it shows the restored
+the backup. The list of maps, the sync server, the folders for copies and for EVE's logs, and whether you share your location stay as they are. Settings closes afterwards so it shows the restored
 values when opened again.
 
 **A damaged map file** (one SQLite can't read, for example after a crash or a half-synced copy) is

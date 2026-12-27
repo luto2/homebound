@@ -31,8 +31,9 @@ SQLITE_HEADER = b"SQLite format 3\0"
 SETTINGS_MEMBER = "settings.json"
 # settings that belong to the map list, not to the user's choices: a settings restore keeps the current ones
 MAP_LIST_KEYS = ("maps", "active_map", "home_system", "naming_scheme")
-# where this install sends its session and its copies: a backup from somewhere else must not redirect them
-KEPT_KEYS = (*MAP_LIST_KEYS, "sync_server", "backup_copy_directory")
+# where this install sends its session and its copies, where it reads logs, and whether it shares the location:
+# a backup from somewhere else must not change them
+KEPT_KEYS = (*MAP_LIST_KEYS, "sync_server", "backup_copy_directory", "log_directory", "sync_presence", "sync_presence_state")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 NAME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{4}_(?P<reason>[a-z]+)(?:-\d+)?\.zip$")
 # what reading a member of a damaged zip can raise: a missing member, a broken or cut-off deflate

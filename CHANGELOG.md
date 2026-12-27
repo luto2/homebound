@@ -18,7 +18,7 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 - Removing a member, or giving them a lower role, also ends the open invites they could know. Managers no longer see invites that make managers.
 - A character that enters or leaves an NPC corp has to sign in again, because characters are sold there. Without that, the seller of a character could still open the corp map of its buyer.
 - A cloud map holds at most 16 MB. When it is full you can still delete things and shorten notes.
-- Restoring settings from a backup keeps your sync server and the folder for backup copies.
+- Restoring settings from a backup keeps your sync server, the folders for backup copies and EVE's logs, and whether you share your location.
 - Homebound writes warnings and crashes to `homebound.log` in its data folder, which helps when you report a problem.
 
 ### Fixed
