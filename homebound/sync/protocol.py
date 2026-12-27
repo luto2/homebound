@@ -11,6 +11,7 @@ compound field of a system (``[parent_id, hole_index]``), ``full`` marks a whole
 Only the fields listed in :data:`FIELDS` sync. ``x``/``y`` of a system go only with a full upsert
 (the first placement is shared, later drags are local, plan §3 "What syncs").
 """
+import hashlib
 import json
 import re
 from collections.abc import Iterable
@@ -22,6 +23,7 @@ from ..mapdb.store import (MAP_SETTING_KEYS, MASS_STATES, SHIP_CATEGORIES, STRUC
 from ..mapping.naming import SCHEMES
 from ..mapping.signature_parser import GROUP_ORDER, SIGNATURE_ID_PATTERN
 from ..mapping.watch import watched_ids
+from ..validation import is_time
 from ..universe.db import SIZES
 from .hlc import is_hlc
 
@@ -41,6 +43,63 @@ NAMING_SCHEMES = tuple(SCHEMES)           # the naming schemes the app has
 
 class InvalidOp(ValueError):
     """An op or batch that doesn't fit the protocol (error code ``invalid``)."""
+
+
+# ---------------------------------------------------------------- the login's proof
+
+PROOF_PREFIX = "s256."
+
+
+def proof_state(verifier: str) -> str:
+    """Return the state a login sends through the browser for a secret that stays in the app.
+
+    Whoever sees the link knows only this hash. The server gives the session to the app that knows the secret
+    (the idea of PKCE). A state without the prefix comes from an app older than this and needs no secret.
+    """
+    return PROOF_PREFIX + hashlib.sha256(verifier.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- messages as text
+
+def _no_constant(name: str) -> None:
+    """Refuse NaN and Infinity, which JSON doesn't have but Python reads."""
+    raise ValueError(f"{name} is no JSON")
+
+
+_STRICT = json.JSONDecoder(parse_constant=_no_constant)
+
+
+def message_from_text(text: str | bytes) -> Any:
+    """Read JSON that someone else sent: the one way in for a client's messages and request bodies.
+
+    Raises:
+        ValueError: For broken JSON, NaN or Infinity, nesting too deep to read, and half characters (lone
+            surrogates such as ``\\ud800``), which can't be stored or sent on.
+    """
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    try:
+        message = _STRICT.decode(text)
+        if "\\ud" in text or "\\uD" in text:
+            json.dumps(message, ensure_ascii=False).encode("utf-8")
+    except RecursionError as error:
+        raise ValueError("nested too deeply") from error
+    return message
+
+
+def message_from_server(text: str) -> Any:
+    """Read a message from the server, with ``?`` for half characters: another member's app may have stored some.
+
+    Raises:
+        ValueError: For broken JSON.
+    """
+    try:
+        message = json.loads(text)
+        if "\\ud" in text or "\\uD" in text:
+            message = json.loads(json.dumps(message, ensure_ascii=False).encode("utf-8", "replace"))
+    except RecursionError as error:
+        raise ValueError("nested too deeply") from error
+    return message
 
 
 # ---------------------------------------------------------------- field checks
@@ -70,6 +129,9 @@ def _number(low: float, high: float):
     return lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
 
 
+MAX_HOLE = 1000                           # the highest bookmark number of a hole
+
+
 def _choice(options: Iterable):
     """A check for one of a fixed set of values."""
     options = tuple(options)
@@ -77,8 +139,8 @@ def _choice(options: Iterable):
 
 
 _flag = _integer(0, 1)
-_time = _optional(_text(40))
-_signature_id = _optional(lambda value: isinstance(value, str) and bool(SIGNATURE_ID_PATTERN.match(value)))
+_time = _optional(lambda value: isinstance(value, str) and len(value) <= 40 and is_time(value))
+_signature_id = _optional(lambda value: isinstance(value, str) and bool(SIGNATURE_ID_PATTERN.fullmatch(value)))
 _coordinate = _number(-1e7, 1e7)
 _type_id = _optional(_integer(1, 2**31 - 1))
 # a ship's key in its system: the probe ID (ABC-123) or "<type ID>-<count>" from a directional scan
@@ -92,7 +154,7 @@ FIELDS: dict[str, dict[str, Any]] = {
         "owner_slot": _optional(_integer(0, 1000)), "owner_note": _optional(_text(MAX_TEXT)),
         "notes": _optional(_text(MAX_TEXT)), "added_at": _time, "scanned_at": _time,
         "pinned": _flag, "confirmed": _flag, "x": _coordinate, "y": _coordinate,
-        "label": _optional(_text(MAX_SHORT_TEXT)), "static": _flag, "next_hole": _integer(0, 1000),
+        "label": _optional(_text(MAX_SHORT_TEXT)), "static": _flag, "next_hole": _integer(0, MAX_HOLE),
         "hole_mark": _integer(0, 2**31 - 1), "cut_off_at": _time,
     },
     "connection": {
@@ -104,7 +166,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     "signature": {
         "group": _optional(_choice(SIGNATURE_GROUPS)), "type": _optional(_text(MAX_SHORT_TEXT)),
         "name": _optional(_text(MAX_SHORT_TEXT)), "scan_percent": _optional(_number(0, 100)),
-        "hole_index": _optional(_integer(0, 1000)), "kind": _choice(("sig", "anom")),
+        "hole_index": _optional(_integer(0, MAX_HOLE)), "kind": _choice(("sig", "anom")),
         "destination": _optional(_text(20)), "mass": _optional(_choice(MASS_STATES)),
         "lifetime": _integer(0, 3), "lifetime_set_at": _time, "frigate_only": _flag,
         "size": _optional(_choice(SIZES)), "created_at": _time, "seen_at": _time,
@@ -125,6 +187,10 @@ FIELDS: dict[str, dict[str, Any]] = {
         "source": _choice(STRUCTURE_SOURCES), "created_at": _time, "seen_at": _time,
     },
 }
+# What a map file can't store as empty (older apps send an alias without its time, which gets one), and of these what a new entity can't do without (the times get a default).
+NEVER_EMPTY = {("system", "added_at"), ("connection", "created_at"), ("signature", "created_at"), ("alias", "name"),
+               ("ship", "type_name"), ("ship", "created_at"), ("structure", "created_at")}
+NEEDED = {"alias": "name", "ship": "type_name"}
 LAYOUT_FIELDS = ("x", "y")                     # only sent with a full upsert
 _short_setting = _optional(_text(MAX_SHORT_TEXT))
 # The value check of each map setting; a key not listed takes a short text. The watch list is a JSON
@@ -345,17 +411,22 @@ def key_from_json(entity: str, value: Any) -> Any:
             and all(system_id(end) for end in value) and value[0] < value[1]):
         return (value[0], value[1])
     if (entity == "signature" and isinstance(value, list) and len(value) == 2 and system_id(value[0])
-            and isinstance(value[1], str) and SIGNATURE_ID_PATTERN.match(value[1])):
+            and isinstance(value[1], str) and SIGNATURE_ID_PATTERN.fullmatch(value[1])):
         return (value[0], value[1])
     if (entity == "ship" and isinstance(value, list) and len(value) == 2 and system_id(value[0])
-            and isinstance(value[1], str) and SHIP_KEY_PATTERN.match(value[1])):
+            and isinstance(value[1], str) and SHIP_KEY_PATTERN.fullmatch(value[1])):
         return (value[0], value[1])
     if (entity == "structure" and isinstance(value, list) and len(value) == 3 and system_id(value[0])
             and all(_text_between(1, MAX_SHORT_TEXT)(part) for part in value[1:])):
         return (value[0], value[1], value[2])
-    if entity == "setting" and value in MAP_SETTING_KEYS:
+    if entity == "setting" and isinstance(value, str) and value in MAP_SETTING_KEYS:
         return value
     raise InvalidOp(f"bad key for {entity}: {value!r}")
+
+
+def is_storable(entity: str, name: str, value: Any) -> bool:
+    """Return whether a synced field takes a value, here and in every member's map file."""
+    return FIELDS[entity][name](value) and (value is not None or (entity, name) not in NEVER_EMPTY)
 
 
 def op_from_json(message: Any, client_id: str | None = None) -> Op:
@@ -374,15 +445,18 @@ def op_from_json(message: Any, client_id: str | None = None) -> Op:
     if not isinstance(message, dict):
         raise InvalidOp("an op must be an object")
     entity = message.get("e")
-    if entity not in FIELDS:
+    if not isinstance(entity, str) or entity not in FIELDS:
         raise InvalidOp(f"unknown entity {entity!r}")
     key = key_from_json(entity, message.get("k"))
     hlc = message.get("hlc")
     if not is_hlc(hlc):
         raise InvalidOp(f"bad hlc {hlc!r}")
     sender = message.get("c", client_id)
-    if not isinstance(sender, str) or not CLIENT_ID.match(sender) or (client_id and sender != client_id):
+    if not isinstance(sender, str) or not CLIENT_ID.fullmatch(sender) or (client_id and sender != client_id):
         raise InvalidOp(f"bad client id {sender!r}")
+    for name in ("del", "full"):
+        if not isinstance(message.get(name, False), bool):
+            raise InvalidOp(f"{name} must be true or false")
     if message.get("del"):
         return Op(entity, key, {}, hlc, sender, delete=True)
     values = message.get("f", {})
@@ -392,9 +466,11 @@ def op_from_json(message: Any, client_id: str | None = None) -> Op:
     for name, value in values.items():
         if name not in schema:
             raise InvalidOp(f"unknown {entity} field {name!r}")
-        if not schema[name](value):
+        if not is_storable(entity, name, value):
             raise InvalidOp(f"bad value for {entity}.{name}: {value!r}")
     full = bool(message.get("full"))
+    if full and entity in NEEDED and NEEDED[entity] not in values:
+        raise InvalidOp(f"{entity} needs {NEEDED[entity]}")
     if entity == "setting" and key == "naming_scheme" and values.get("value") not in (None, *NAMING_SCHEMES):
         raise InvalidOp(f"unknown naming scheme {values.get('value')!r}")
     if entity == "setting" and "value" in values and not SETTING_VALUES.get(key, _short_setting)(values["value"]):
@@ -409,7 +485,7 @@ def op_from_json(message: Any, client_id: str | None = None) -> Op:
         if not isinstance(raw, dict):
             raise InvalidOp("placement must be an object")
         parent, hole = raw.get("parent_id"), raw.get("hole_index")
-        if not (_optional(_integer(1, 2**31 - 1))(parent) and _optional(_integer(0, 1000))(hole)):
+        if not (_optional(_integer(1, 2**31 - 1))(parent) and _optional(_integer(0, MAX_HOLE))(hole)):
             raise InvalidOp(f"bad placement {raw!r}")
         if parent == key:
             raise InvalidOp("a system can't be its own parent")

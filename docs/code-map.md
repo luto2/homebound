@@ -311,7 +311,7 @@ and the server setup in [`plans/done/hosting-hetzner.md`](plans/done/hosting-het
 | `sync/engine.py` | `SyncEngine`: what to do with each server message (no Qt, no sockets) |
 | `sync/client.py` | `SocketWorker`: WebSocket thread with reconnect |
 | `sync/api.py` | `SyncApi`: the HTTPS calls |
-| `sync/login.py` | Loopback listener for the SSO redirect |
+| `sync/login.py` | Loopback listener for the SSO login: a start page for one browser, then the redirect with the code |
 | `sync/token.py` | Session token in the keyring or a 0600 file |
 | `ui/sync_manager.py` | `SyncManager`: wires the above into the app, presence, session |
 | `ui/cloud.py` | Cloud menu, sign-in, make cloud map, invite, members, account dialogs |
@@ -368,6 +368,7 @@ Server ops files (Litestream, restore test, `hb-deploy` auto-deploy timer) are i
 | Tests on Arch, Fedora, Debian and openSUSE on the push gate's `ci/<sha>` branches and master, not blocking (containers, each distribution's Python, as a normal user) | `.github/workflows/distros.yml` |
 | Push gate (doc check, local tests, mypy with a Haiku fix that is committed onto the pushed branch, CI, two reviewers) | `tools/push_gate.py` (`mypy`, `haiku_fix`); `.githooks/pre-push`; Jev shadow test review (logged to `.git/push-gate/jev-shadow.jsonl`, never decides): `tools/jev_review.py` |
 | Speed benchmark (jump latency through a real server, idle CPU, server load, imports); tests that the shortcuts give the plain result in `tests/test_fast_paths.py`, `tests/test_fast_server.py` and `tests/test_sync_convergence.py` | `tools/benchmark.py`; results of 2026-12-26 in [`docs/investigations/2026-12-26-performance.md`](investigations/2026-12-26-performance.md) |
+| Security: random messages against a real server; known holes in libraries and risky patterns; the app's log file | `tools/fuzz_protocol.py` (short run in `tests/test_fuzz_protocol.py`); `.github/workflows/security.yml` with `tools/bandit-baseline.json`; `homebound/platform/log.py`. Documents: [`docs/security/`](security/README.md) |
 | Doc check (dead links, header blocks); tests in `tests/test_check_docs.py` | `tools/check_docs.py`; `docs` job in `test.yml` |
 | Package metadata, scripts, coverage settings | `pyproject.toml` |
 | UI specs and mockups | `design/qwd/projects/homebound/` in the QWD submodule (Qt notes in `qt-implementation.md`); never edited here, changes are QWD requests |

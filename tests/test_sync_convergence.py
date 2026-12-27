@@ -17,7 +17,7 @@ from test_sync_gate import Install
 @pytest.mark.parametrize("seed", range(40))
 def test_clients_of_every_protocol_end_with_the_same_map(monkeypatch, seed) -> None:
     """Random edits at the same time, seen by the others late: in the end every client shows the server's map."""
-    monkeypatch.setattr(hub_module.TokenBucket, "allow", lambda bucket: True)     # months of edits in a moment
+    monkeypatch.setattr(hub_module.TokenBucket, "delay", lambda bucket: 0.0)     # months of edits in a moment
     rng = random.Random(seed)
     harness = Harness()
     map_id, kira, bob = setup_map(harness)

@@ -2,9 +2,12 @@
 
 The web layer (:mod:`homebound_server.app`) only translates HTTP and WebSocket messages into calls here.
 """
+import hmac
+import json
 import logging
 import shutil
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -28,8 +31,10 @@ from .maps import MapError, Maps
 from .prune import prune_ops
 
 log = logging.getLogger("homebound.server")
-VERSION = "1.3.1"
-RECEIVER_LINK_MINUTES = 30
+VERSION = "1.4.0"
+RECEIVER_LINK_MINUTES = 10
+ENDED_SESSION_DAYS = 30
+EXPORT_ENTITIES = 50                      # in one piece of an export
 RETENTION_DAYS = 365           # payment records etc. after an account is deleted (privacy policy §7)
 
 
@@ -59,6 +64,7 @@ class Service:
         self.hub = Hub(self.db, self.maps, system_exists=lambda system_id: self.universe.by_id(system_id) is not None,
                        status_of=self.billing.status, character_names=self.character_names)
         self.hub.home_resolver = self._home_id
+        self.hub.session_problem = self.auth.session_problem
         self.auth.on_revoked = self.close_ended_sessions
         self.mailer = Mailer(self.db, self.events)
         self.http_get = httpx.get
@@ -98,7 +104,7 @@ class Service:
     # ------------------------------------------------------------ login
     def finish_sso(self, state: str, code: str) -> tuple[int | None, str, str]:
         """Handle the SSO callback; returns ``(port, client_state, one-time code)``."""
-        self.auth.require_pending(state)         # before EVE is asked: a made-up callback costs nothing
+        pending = self.auth.take_pending(state)     # before EVE is asked: one login start is worth one question
         character = self.eve.login(code)
         try:
             corp_id, alliance_id = self.eve.affiliations([character.char_id]).get(character.char_id, (None, None))
@@ -107,14 +113,15 @@ class Service:
             corp_id = None
         if corp_id:
             self.corps.remember_alliances({corp_id: alliance_id})
-        result = self.auth.finish_login(state, character, corp_id)
+        result = self.auth.finish_taken(pending, character, corp_id)
         if corp_id:
             self._refresh_corp(corp_id)
         return result
 
-    def exchange_code(self, code: str, state: str, device: str, account_id: int | None) -> str:
+    def exchange_code(self, code: str, state: str, device: str, account_id: int | None, app_token: str | None = None,
+                      verifier: str | None = None) -> str:
         """Trade a one-time code for a session token; a linked alt that is a CEO takes over its corp's maps."""
-        token = self.auth.exchange_code(code, state, device, account_id)
+        token = self.auth.exchange_code(code, state, device, account_id, app_token, verifier)
         if account_id is not None:
             for corp_id in {character["corp_id"] for character in self.auth.characters(account_id)} - {None}:
                 self.corps.apply_ceo(corp_id)
@@ -149,6 +156,7 @@ class Service:
             payer = self.db.value("SELECT id FROM payers WHERE kind='account' AND subject_id=?", (account_id,))
             if payer:
                 self.db.execute("UPDATE billing SET balance_isk=0 WHERE payer_id=?", (payer,))
+        self.maps.leave_all(account_id)            # what a job or a last request added in between; now nothing can any more
 
     def purge_old_records(self, now: datetime | None = None) -> dict:
         """Delete what the privacy policy keeps only for 12 months (daily job).
@@ -157,14 +165,20 @@ class Service:
           and the account row itself (characters and sessions went at deletion)
         - unmatched payments and their problem mails, admin events, and payment strikes older than 12 months
 
+        - what is left of deleted maps (their names) after 12 months
+        - invites that ended, and signed-out sessions after 30 days
+
         Trial records stay: they keep a character from starting a second free trial.
 
         Returns:
             How many rows of each kind were deleted.
         """
         cutoff = iso((now or utc_now()) - timedelta(days=RETENTION_DAYS))
-        counts = {"accounts": 0, "payments": 0, "mails": 0, "unmatched": 0, "events": 0, "strikes": 0}
+        counts = {"accounts": 0, "maps": 0, "sessions": 0, "invites": 0, "payments": 0, "mails": 0, "unmatched": 0, "events": 0, "strikes": 0}
         with self.db.transaction():
+            for table in ("members", "invites", "map_access"):          # one left row would stop the clean-up for good
+                self.db.execute(f"DELETE FROM {table} WHERE map_id IN (SELECT id FROM maps WHERE deleted_at IS NOT NULL)")
+            counts["maps"] = self.db.execute("DELETE FROM maps WHERE deleted_at < ?", (cutoff,)).rowcount     # their names
             for account in self.db.all("SELECT id FROM accounts WHERE deleted_at IS NOT NULL AND deleted_at < ?",
                                        (cutoff,)):
                 account_id = account["id"]
@@ -176,6 +190,8 @@ class Service:
                         counts["mails"] += self.db.execute("DELETE FROM outgoing_mails WHERE key=?",
                                                            (f"receipt:{journal_id}",)).rowcount
                     counts["payments"] += self.db.execute("DELETE FROM payments WHERE payer_id=?", (payer,)).rowcount
+                    counts["maps"] += self.db.execute("DELETE FROM maps WHERE payer_id=? AND deleted_at IS NOT NULL",
+                                                      (payer,)).rowcount
                     if not self.db.one("SELECT 1 FROM maps WHERE payer_id=?", (payer,)):
                         self.db.execute("DELETE FROM billing WHERE payer_id=?", (payer,))
                         self.db.execute("DELETE FROM payers WHERE id=?", (payer,))
@@ -185,16 +201,25 @@ class Service:
             for row in self.db.all("SELECT journal_id FROM unmatched WHERE seen_at < ?", (cutoff,)):
                 counts["mails"] += self.db.execute("DELETE FROM outgoing_mails WHERE key=?",
                                                    (f"unassigned:{row['journal_id']}",)).rowcount
+            counts["sessions"] = self.db.execute(     # signed-out devices, with the names of their computers
+                "DELETE FROM sessions WHERE revoked_at < ? OR expires_at < ?",
+                (iso((now or utc_now()) - timedelta(days=ENDED_SESSION_DAYS)), cutoff)).rowcount
+            counts["invites"] = self.db.execute("DELETE FROM invites WHERE expires_at < ? OR uses_left <= 0",
+                                                (iso(now or utc_now()),)).rowcount
             counts["unmatched"] = self.db.execute("DELETE FROM unmatched WHERE seen_at < ?", (cutoff,)).rowcount
             counts["events"] = self.db.execute("DELETE FROM admin_events WHERE created_at < ?", (cutoff,)).rowcount
             counts["strikes"] = self.db.execute("DELETE FROM payment_strikes WHERE last_at < ?", (cutoff,)).rowcount
         return counts
 
     def export(self, account_id: int) -> dict:
-        """Return the GDPR export of an account (plan §19)."""
+        """Return the GDPR export of an account (plan §19) in one piece."""
+        return json.loads("".join(self.export_parts(account_id)))
+
+    def export_parts(self, account_id: int) -> Iterator[str]:
+        """Return the export as JSON in small pieces, so big maps neither fill the memory nor hold up the others."""
         payer_id = self.maps.payer_for_account(account_id)
         owned = [each for each in self.maps.maps_of(account_id) if each["role"] == "owner"]
-        return {
+        rest = {
             "account": dict(self.db.required("SELECT * FROM accounts WHERE id=?", (account_id,))),
             "characters": [dict(row) for row in self.db.all("SELECT char_id, name, corp_id, linked_at FROM characters "
                                                             "WHERE account_id=?", (account_id,))],
@@ -204,10 +229,17 @@ class Service:
             "billing": dict(self.db.required("SELECT code, balance_isk, paid_until, state FROM billing WHERE payer_id=?",
                                         (payer_id,))),
             "payments": [dict(row) for row in self.db.all("SELECT * FROM payments WHERE payer_id=?", (payer_id,))],
-            "owned_maps": [{"id": each["id"], "name": each["name"],
-                            "entities": [{"e": entity, "k": key, **state.to_json()} for (entity, key), state in
-                                         self.hub.state(each["id"]).entities.items()]} for each in owned],
         }
+        yield json.dumps(rest)[:-1] + ', "owned_maps": ['
+        for number, each in enumerate(owned):
+            yield (", " if number else "") + json.dumps({"id": each["id"], "name": each["name"]})[:-1] + ', "entities": ['
+            entities = list(self.hub.state(each["id"]).entities.items())
+            for start in range(0, len(entities), EXPORT_ENTITIES):
+                yield (", " if start else "") + ", ".join(
+                    json.dumps({"e": entity, "k": key, **state.to_json()})
+                    for (entity, key), state in entities[start:start + EXPORT_ENTITIES])
+            yield "]}"
+        yield "]}"
 
     # ------------------------------------------------------------ maps
     def create_map(self, account_id: int, client_id: str, name: str, char_id: int | None, corp: bool,
@@ -247,12 +279,15 @@ class Service:
             check_batch(MapState(), parsed, self.hub.system_exists)
         except BatchRejected as error:
             raise MapError("invalid", error.detail) from error
-        map_id = self.maps.create(account_id, name, self._home_id(home) if home else None, payer_id, account["map_limit"])
-        if how == "trial":
-            self.billing.start_trial(account_id, payer_id)
-        seq = 0
+        seq, map_id = 0, ""
         try:
             with self.db.transaction():            # all of it or nothing
+                if corp and char_id is not None:
+                    self.corps.require_ceo(account_id, char_id)        # a job may have seen a new CEO meanwhile
+                map_id = self.maps.create(account_id, name, self._home_id(home) if home else None, payer_id,
+                                          account["map_limit"])
+                if how == "trial":
+                    self.billing.start_trial(account_id, payer_id)
                 for start in range(0, len(parsed), MAX_BATCH_OPS):
                     seq, _ = self.hub.apply(map_id, parsed[start:start + MAX_BATCH_OPS], "upload-" + uuid.uuid4().hex,
                                             account_id)
@@ -262,16 +297,27 @@ class Service:
         self.billing.settle(payer_id)
         return {"map_id": map_id, "seq": seq, "billing": how}
 
-    def add_access(self, map_id: str, by: int, kind: str, value: str) -> dict:
-        """Add an alliance, corp or character to a map's access list, by exact name or ID.
+    def add_access(self, map_id: str, by: int, kind: str, subject_id: int, name: str | None) -> dict:
+        """Add an alliance, corp or character that :meth:`find_subject` found to a map's access list.
 
         Returns:
             ``{"entry", "removed"}``: the entry added and how many members lost their seat.
 
         Raises:
-            MapError: ``invalid`` for an unknown name, plus the rules of :meth:`Access.add`.
+            MapError: By the rules of :meth:`Access.add`.
         """
-        self.maps.require_role(map_id, by, ("owner", "manager"))
+        removed = self.access.add(map_id, by, kind, subject_id, name)
+        return {"entry": {"kind": kind, "id": subject_id, "name": name}, "removed": len(removed)}
+
+    def find_subject(self, kind: str, value: str) -> tuple[int, str | None]:
+        """Ask EVE for an alliance, corp or character by exact name or ID; can take seconds, so not on the event loop.
+
+        Returns:
+            Its ID and name.
+
+        Raises:
+            MapError: ``invalid`` for an unknown name or a number that can't be an ID, ``unavailable`` without an answer.
+        """
         labels = {"alliance": ("alliances", "alliance"), "corp": ("corporations", "corporation"),
                   "char": ("characters", "character")}
         if kind not in labels:
@@ -279,9 +325,13 @@ class Service:
         value = (value or "").strip()
         if not value or len(value) > 100:
             raise MapError("invalid", "Give a name or an ID.")
+        if not self.eve.players_may_ask():
+            raise MapError("unavailable", "EVE's name lookup is busy. Please try again in a minute.")
         try:
-            if value.isdigit():
+            if value.isdecimal():
                 subject_id = int(value)
+                if not 0 < subject_id < 2**63:
+                    raise MapError("invalid", "That isn't an ID.")
                 name = self.eve.names([subject_id]).get(subject_id)
             else:
                 key, label = labels[kind]
@@ -295,16 +345,15 @@ class Service:
         except Exception as error:      # noqa: BLE001 - ESI down
             log.warning("name lookup failed: %s", error)
             raise MapError("unavailable", "EVE's name lookup isn't answering. Try again, or give the ID.") from error
-        removed = self.access.add(map_id, by, kind, subject_id, name)
-        return {"entry": {"kind": kind, "id": subject_id, "name": name}, "removed": len(removed)}
+        return subject_id, name
 
     def accept_invite(self, code: str, account_id: int) -> dict:
         """Join a map with an invite; corp maps make room, trials stay at 3 seats."""
-        invite = self.db.one("SELECT map_id FROM invites WHERE code=?", ((code or "").strip().upper(),))
-        if invite and self.maps.role(invite["map_id"], account_id) is None:
-            self.access.require_allowed(invite["map_id"], account_id)
-            self.billing.check_new_seat(invite["map_id"])
-        return self.maps.accept_invite(code, account_id, make_room=self.corps.make_room)
+        def before_a_new_seat(map_id: str) -> None:        # in the transaction that adds it
+            self.access.require_allowed(map_id, account_id)
+            self.billing.check_new_seat(map_id)
+            self.corps.make_room(map_id)
+        return self.maps.accept_invite(code, account_id, before_a_new_seat)
 
     # ------------------------------------------------------------ jobs
     def prune(self, now: datetime | None = None) -> int:
@@ -312,8 +361,12 @@ class Service:
         now = now or utc_now()
         made = 0
         for row in self.db.all("SELECT id, home_system_id FROM maps WHERE deleted_at IS NULL"):
-            ops = prune_ops(self.hub.state(row["id"]), row["home_system_id"], now, self.hub.server_hlc(),
-                            SERVER_CLIENT_ID)
+            try:
+                ops = prune_ops(self.hub.state(row["id"]), row["home_system_id"], now, self.hub.server_hlc(),
+                                SERVER_CLIENT_ID)
+            except Exception:        # noqa: BLE001 - one map must not keep the others from being cleaned up
+                log.exception("can't prune %s", row["id"])
+                continue
             if ops:
                 for start in range(0, len(ops), 500):
                     self.hub.server_batch(row["id"], ops[start:start + 500])
@@ -398,7 +451,7 @@ class Service:
             AuthError: ``unauthorized`` for an unknown, used or expired key.
         """
         stored = (self._meta("receiver_link") or "").split()
-        if len(stored) != 2 or stored[0] != token_hash(key) or stored_time(stored[1]) < utc_now():
+        if len(stored) != 2 or not hmac.compare_digest(stored[0], token_hash(key)) or stored_time(stored[1]) < utc_now():
             raise AuthError("unauthorized", "This link is unknown, used or expired. Make a new one with "
                                             "homebound-server admin receiver-link.")
         if not (self.config.token_key or self.config.dev):
@@ -411,7 +464,7 @@ class Service:
     def is_receiver_state(self, state: str) -> bool:
         """Return whether an SSO callback belongs to the receiver link (not to an app login)."""
         stored = (self._meta("receiver_state") or "").split()
-        return bool(state) and len(stored) == 2 and stored[0] == state
+        return bool(state) and len(stored) == 2 and hmac.compare_digest(stored[0].encode(), state.encode())
 
     def finish_receiver_link(self, state: str, code: str) -> str:
         """Store the receiving character's refresh token. Returns the character's name.
@@ -420,9 +473,10 @@ class Service:
             AuthError: ``invalid`` for an expired state, ``forbidden`` for the wrong character or
                 missing scopes.
         """
-        stored = (self._meta("receiver_state") or "").split()
-        self._set_meta("receiver_state", None)
-        if len(stored) != 2 or stored[0] != state or stored_time(stored[1]) < utc_now():
+        with self.db.transaction():            # it works once, also for two requests at the same moment
+            stored = (self._meta("receiver_state") or "").split()
+            self._set_meta("receiver_state", None)
+        if len(stored) != 2 or not hmac.compare_digest(stored[0].encode(), state.encode()) or stored_time(stored[1]) < utc_now():
             raise AuthError("invalid", "The login took too long. Make a new link and try again.")
         if not (self.config.token_key or self.config.dev):
             self._seal("")                   # raises: set the key before the token arrives

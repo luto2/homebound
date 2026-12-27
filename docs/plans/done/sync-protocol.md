@@ -129,7 +129,7 @@ What a version added to the ops is listed in `protocol.GATED_FIELDS` and `GATED_
 The server checks these, in this order, before a batch is applied:
 
 1. **Auth and role:** the session is valid, the account is a member, its role may edit, and the map isn't read-only. Changing `home_system` is owner-only; changing `naming_scheme` needs the owner or a manager (since 2026-11-12; the app disables the scheme controls for the others, `SyncManager.scheme_lock`). → `read_only` / `not_member` / `forbidden`
-2. **Limits** (§8). → `too_large` / `rate_limited`
+2. **Limits** (§8). → `too_large`. Since 2026-12-27 a push over the rate limits is not refused but waits in the server, in order, because a later edit may need it.
 3. **Shape:** known entity and field names, and types and value ranges that match the client schema (mass and lifetime enums, sig ID pattern `^[A-Z]{3}-\d{3}$`, notes up to 4,000 characters). → `invalid`
 4. **System IDs are real** solar systems. The server ships the same `universe.sqlite` as the client. It needs that file for prune ("path to home") anyway. → `invalid`
 5. **References:** a connection's two systems, and a sig's system, exist or are added in the same batch. Neither may be a tombstone that the batch doesn't re-add with `full`. → `conflict`
@@ -153,7 +153,7 @@ The server checks these, in this order, before a batch is applied:
 | `invalid` | `push` | A client bug. The batch is dropped, logged, and an error toast is shown. It is never retried. |
 | `too_large` | `push` | The app splits the batch if it can, otherwise handles it like `invalid`. |
 | `clock_ahead` | `push`, `POST /api/maps` | Since 2026-12-23: an op is stamped more than 24 h ahead (`hlc.MAX_AHEAD_MS`), which would win every later merge. The app drops the batch, takes the server's version and asks the user to set the clock right. An app from before that keeps the batch in its outbox. |
-| `rate_limited` | any | The app waits `retry_after` seconds, then resends. |
+| `rate_limited` | any but `push` | The app tries again later. Servers before 2026-12-27 also sent it for a `push`; the app keeps that batch and resends it after the next join. |
 | `map_deleted` | `join` | The app unlinks the map and keeps it as a local map. |
 | `server_error` | any | The app resends after backoff. |
 

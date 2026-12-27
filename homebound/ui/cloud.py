@@ -46,6 +46,7 @@ class _LoginBridge(QObject):
     """Moves the code from the loopback thread to the Qt thread."""
 
     code = Signal(str)
+    taken = Signal()
 
 
 class SignInDialog(BaseDialog):
@@ -59,10 +60,11 @@ class SignInDialog(BaseDialog):
         self.sync = sync
         self.bridge = _LoginBridge()
         self.bridge.code.connect(self._finish)
-        self.listener = LoopbackLogin(self.bridge.code.emit)
-        self.url = sync.begin_login(self.listener.port, self.listener.state, link)
+        self.bridge.taken.connect(self._taken)
+        self.listener = LoopbackLogin(self.bridge.code.emit, self.bridge.taken.emit)
+        self.url = self.listener.start_url(sync.begin_login(self.listener.port, self.listener.state, link))
         self.body.addWidget(help_label("Your browser should open now. If it doesn't, open this link:"))
-        link_field = QLineEdit(self.url)
+        link_field = QLineEdit(sync.begin_login(None, self.listener.state, link))     # any browser: it shows a code
         link_field.setReadOnly(True)
         self.body.addWidget(link_field)
         self.caption("If the browser shows a code, paste it here")
@@ -76,12 +78,17 @@ class SignInDialog(BaseDialog):
         primary.clicked.connect(lambda: self._finish(self.code_field.text().strip()))
         webbrowser.open(self.url)
 
+    def _taken(self) -> None:
+        """The browser's page was opened twice, perhaps by someone else on this computer."""
+        show_error(self.error, ValueError("The sign-in page was opened twice, so this sign-in was stopped. "
+                                          "Close this window and start again."))
+
     def _finish(self, code: str) -> None:
         """Trade the code for a session."""
         if not code:
             return
         try:
-            self.sync.finish_login(code, self.listener.state)
+            self.sync.finish_login(code, self.listener.state, self.listener.verifier)
         except ApiError as error:
             show_error(self.error, error)
             return

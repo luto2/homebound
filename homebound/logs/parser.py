@@ -23,8 +23,8 @@ STARTED_PATTERN = re.compile(r"^\s*Session started:\s*(\d{4}\.\d{2}\.\d{2} \d{2}
 LINE_PATTERN = re.compile(r"^\[\s*(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2})\s*\]\s*(.+?)\s*>\s?(.*)$")
 # English client text. Other languages have other text; their lines are matched by the loose message test
 # below, and only when the sender is one of SYSTEM_SENDERS.
-CHANGE_PATTERN = re.compile(r"^Channel changed to Local\s*:\s*(.+?)\s*\*?\s*$")
-ANY_CHANGE_PATTERN = re.compile(r":\s*([^:]+?)\s*\*?\s*$")
+CHANGE_PATTERN = re.compile(r"^Channel changed to Local\s*:(.+)$")
+ANY_CHANGE_PATTERN = re.compile(r":([^:]+)$")
 SYSTEM_SENDERS = {"EVE System", "EVE-System", "Système EVE", "EVE システム", "Система EVE", "EVE 系统"}
 log = logging.getLogger("homebound.logs")
 BYTE_ORDER_MARK = b"\xff\xfe"
@@ -139,11 +139,10 @@ def _split_line(line: str) -> tuple[str, str, str] | None:
 
 def _change_in(message: str) -> str | None:
     """Return the system named by a channel-change message, or None if the text is not one."""
-    if change := CHANGE_PATTERN.match(message):
-        return change.group(1).strip()
-    if "local" in message.lower() and (change := ANY_CHANGE_PATTERN.search(message)):
-        return change.group(1).strip()
-    return None
+    change = CHANGE_PATTERN.match(message) or ("local" in message.lower() and ANY_CHANGE_PATTERN.search(message))
+    if not change:
+        return None
+    return change.group(1).strip().removesuffix("*").strip() or None       # some systems end in a star
 
 
 def parse_system_change(line: str) -> tuple[datetime, str] | None:

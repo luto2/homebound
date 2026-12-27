@@ -7,10 +7,28 @@ Each helper returns the value it was given, so a check can sit inline::
 All of them raise ``TypeError`` for a value of the wrong type and ``ValueError`` for a value of
 the right type that is out of range, so callers get the same errors everywhere.
 """
+import re
 from collections.abc import Collection
+from datetime import datetime
 from typing import Any, Literal, TypeGuard, TypeVar, overload
 
 Value = TypeVar("Value")
+TIME_PATTERN = re.compile(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?"
+                          r"(Z|[+-][0-9]{2}:[0-9]{2})")
+
+
+def is_time(text: object) -> bool:
+    """Return whether a text is an ISO time of this century with its time zone, as every app writes them.
+
+    Hours are added to these times, which fails at the ends of the calendar.
+    """
+    if not isinstance(text, str) or not TIME_PATTERN.fullmatch(text):
+        return False
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def is_int(value: object) -> TypeGuard[int]:

@@ -25,7 +25,6 @@ import os
 import queue
 import random
 import shutil
-import socket
 import statistics
 import subprocess
 import sys
@@ -36,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
+sys.path[:0] = [str(REPO), str(REPO / "tests")]
 HOME_NAME = "J161940"
 JUMPER, WATCHER = 91000001, 91000002      # the characters of the two apps
 FIRST_MEMBER = 92000000
@@ -116,7 +115,7 @@ def server_role(options: argparse.Namespace) -> None:
         if account_id != owner:
             service.accept_invite(code, account_id)
     if options.unlimited:
-        hub.TokenBucket.allow = lambda bucket: True      # this measures the server, not its rate limit
+        hub.TokenBucket.delay = lambda bucket: 0.0      # this measures the server, not its rate limit
 
     def answer() -> None:
         for _ in sys.stdin:
@@ -180,7 +179,6 @@ def app_role(options: argparse.Namespace) -> None:
     from homebound.ui.state import AppState
     from homebound.ui.sync_manager import SyncManager
     from homebound.universe.db import load_universe
-    sys.path.insert(0, str(REPO / "tests"))
     from ui_helpers import FakeFocus
 
     # versions up to 1.0.8 can't load a map this big (its snapshot is over their 1 MB): lifted, so they can be compared
@@ -364,15 +362,9 @@ class Role:
         self.process.wait()
 
 
-def free_port() -> int:
-    """Return a port nobody listens on."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def write_logs(folder: Path, old: int) -> Path:
     """Write ``old`` finished chat logs and the jumper's current one; return the current one."""
+    from conftest import write_log
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
 
@@ -381,7 +373,7 @@ def write_logs(folder: Path, old: int) -> Path:
         text = (f"\n\n      Channel ID:      local\n      Channel Name:    Local\n      Listener:        Pilot {character_id}\n"
                 f"      Session started: {started:%Y.%m.%d %H:%M:%S}\n\n"
                 f"[ {started:%Y.%m.%d %H:%M:%S} ] EVE System > Channel changed to Local : {HOME_NAME}\n")
-        path.write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+        write_log(path, text)
         return path
     for number in range(old):
         write(JUMPER + number % 5 * 10, now - timedelta(hours=2 + number))
@@ -401,6 +393,7 @@ def app_benchmarks(options: argparse.Namespace, folder: Path, parts: list[str]) 
     targets = [universe.by_id(system_id).name for system_id in
                chain_systems(universe, options.systems + options.jumps)[options.systems:]]
     ids = {universe.by_name(name).id: name for name in targets}
+    from server_helpers import free_port
     port, roles, result = free_port(), [], {}
     try:
         server = Role("server", folder / "server", port=port, systems=options.systems, members=options.members)
@@ -447,6 +440,7 @@ def app_benchmarks(options: argparse.Namespace, folder: Path, parts: list[str]) 
 
 def server_benchmark(options: argparse.Namespace, folder: Path) -> dict:
     """Run ``server``: how many pushes it takes per second with every member connected."""
+    from server_helpers import free_port
     port, roles = free_port(), []
     try:
         server = Role("server", folder / "server", port=port, systems=options.systems, members=options.members,

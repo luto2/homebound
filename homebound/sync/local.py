@@ -11,16 +11,18 @@ Remote changes are written through the Store in a ``remote`` batch, so they are 
 can't be undone. Only synced columns are written; local ones (sig ``state``, layout overrides) stay.
 """
 import json
+import logging
 import uuid
 from typing import Any, overload
 
 from ..mapdb.store import (ENTITY_TABLES, ENTITY_WHERE, MAP_SETTING_KEYS, NAMES_BACKFILL_KEY, Action, Store,
                            key_values, utc_now_iso)
-from .hlc import MAX_COUNTER, HybridClock, format_hlc, parse_hlc
+from .hlc import MAX_COUNTER, HybridClock, format_hlc, parse_hlc, stamp
 from .merge import Effect, EntityState, MapState, apply_op
-from .protocol import (FIELDS, LAYOUT_FIELDS, PROTOCOL, Op, full_ops_for_rows, key_from_json, key_from_text, key_text,
-                       op_from_json, ops_for_peer, ops_from_action, row_key)
+from .protocol import (FIELDS, LAYOUT_FIELDS, MAX_FIELDS, NEEDED, PROTOCOL, InvalidOp, Op, full_ops_for_rows, is_storable,
+                       key_from_json, key_from_text, key_text, op_from_json, ops_for_peer, ops_from_action, row_key)
 
+log = logging.getLogger(__name__)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sync_entities (kind TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
@@ -71,7 +73,10 @@ class LocalReplica:
         return int(self.meta("last_seq", "0"))
 
     def link(self, map_id: str, server: str, seq: int = 0) -> None:
-        """Make this file a cloud map's local copy."""
+        """Make this file a cloud map's local copy. What it knew of another cloud map, also unsent edits, is dropped."""
+        if self.map_id != map_id:
+            for table in ("sync_meta", "sync_entities", "sync_outbox"):
+                self.database.execute(f"DELETE FROM {table}")
         self.set_meta("map_id", map_id)
         self.set_meta("server", server)
         self.set_meta("last_seq", seq)
@@ -272,7 +277,11 @@ class LocalReplica:
         effects = []
         with self.store.batch(origin="remote") as action:
             for message in messages:
-                op = op_from_json(message)
+                try:
+                    op = op_from_json(message)
+                except InvalidOp as error:       # an older server let it through: one bad edit must not stop the rest
+                    log.warning("skipped an edit: %s", error)
+                    continue
                 state, effect = apply_op(self.entity(op.entity, op.key), op)
                 self._save_entity(op.entity, op.key, state)
                 effects.append((effect, state))
@@ -297,14 +306,24 @@ class LocalReplica:
         with self.store.batch(origin="remote") as action:
             self.database.execute("DELETE FROM sync_entities")
             for item in entities:
-                self._save_entity(item["e"], key_from_json(item["e"], item["k"]), EntityState.from_json(item))
+                try:
+                    key = key_from_json(item["e"], item["k"])
+                except InvalidOp as error:
+                    log.warning("skipped an entry of the map: %s", error)
+                    continue
+                self._save_entity(item["e"], key, EntityState.from_json(item))
             for batch in self.outbox():
                 for message in batch["ops"]:
-                    op = op_from_json(message)
+                    try:
+                        op = op_from_json(message)
+                    except InvalidOp as error:          # queued by an older app; the server will refuse the batch
+                        log.warning("skipped a queued edit: %s", error)
+                        continue
                     state, _ = apply_op(self.entity(op.entity, op.key), op)
                     self._save_entity(op.entity, op.key, state)
             self.reconcile()
             self.database.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('last_seq', ?)", (str(seq),))
+            self.database.execute("DELETE FROM sync_meta WHERE key='needs_snapshot'")
         return action
 
     def acknowledge(self, batch_id: str, seq: int, stamped: dict) -> Action:
@@ -316,17 +335,24 @@ class LocalReplica:
         with self.store.batch(origin="remote") as action:
             sent = self.database.execute("SELECT payload FROM sync_outbox WHERE batch_id=?", (batch_id,)).fetchone()
             self.database.execute("DELETE FROM sync_outbox WHERE batch_id=?", (batch_id,))
-            for text, values in (stamped or {}).items():
+            ops = json.loads(sent[0]) if sent else []     # none: acknowledged before, so nothing is new
+            stamps = {f"{op['e']}:{key_text(key_from_json(op['e'], op['k']))}": stamp(op["hlc"], op["c"]) for op in ops}
+            for text, values in (stamped or {}).items() if ops else ():
                 entity, key_json = text.split(":", 1)
                 key = key_from_text(key_json)
                 state = self.entity(entity, key)
                 if state is None:
                     continue
-                state.fields.update(values)          # same stamp as our op: only the value changes
+                sent_stamp = stamps.get(text, stamp(ops[0]["hlc"], ops[0]["c"]))
+                for name, value in values.items():
+                    if (entity, name) in MAX_FIELDS:
+                        state.fields[name] = max(value or 0, state.fields.get(name) or 0)
+                    elif sent_stamp >= state.clocks.get(name, ""):      # not over a newer edit, ours or another member's
+                        state.fields[name], state.clocks[name] = value, sent_stamp
                 self._save_entity(entity, key, state)
                 if state.exists:
                     self._materialise(entity, key, state)
-            if sent and any(op["e"] == "system" and op.get("full") for op in json.loads(sent[0])):
+            if any(op["e"] == "system" and op.get("full") for op in ops):
                 self._fix_placements()              # we added a system: others may have linked something to it
                 self._add_missing_links()
             if seq > self.last_seq + 1:
@@ -361,6 +387,16 @@ class LocalReplica:
         self.database.execute("DELETE FROM sync_outbox WHERE batch_id=?", (batch_id,))
         self.store._commit()
 
+    def refuse_batch(self, batch_id: str) -> None:
+        """Do :meth:`drop_batch`, and remember that the map shows an edit the server doesn't have until a snapshot is in."""
+        self.database.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('needs_snapshot', '1')")
+        self.drop_batch(batch_id)
+
+    @property
+    def needs_snapshot(self) -> bool:
+        """Whether an edit was refused and the snapshot that puts the server's version back hasn't come."""
+        return self.meta("needs_snapshot") is not None
+
     # ------------------------------------------------------------ writing the map
     def reconcile(self) -> None:
         """Make the map tables show exactly the visible merged state (inside an open batch)."""
@@ -385,13 +421,18 @@ class LocalReplica:
         if not state.exists:
             self._write(entity, key, None)
             return
-        values = {name: value for name, value in state.fields.items() if name in FIELDS[entity]}
+        values = {}
+        for name, value in state.fields.items():
+            if name in FIELDS[entity]:
+                if is_storable(entity, name, value):
+                    values[name] = value
+                elif is_storable(entity, name, None):       # empty instead of unreadable, also in the map file
+                    values[name] = None
         if entity == "system":
             parent, hole = state.placement
             if not placement or (parent is not None and not self.store.has_system(parent)):
                 row = self.store._row("system", key) if self.store.has_system(key) else None
-                parent = None if row is None else row["parent_id"]
-                hole = None if parent is None else hole
+                parent = None if row is None else row["parent_id"]        # without one it keeps its number
             values |= {"parent_id": parent, "hole_index": hole}
         self._write(entity, key, values)
 
@@ -401,18 +442,18 @@ class LocalReplica:
         SQLite picks the systems that are placed differently, so a batch doesn't read the state of the whole map.
         """
         misplaced = self.database.execute(
-            "SELECT s.id, s.parent_id, e.state FROM sync_entities e JOIN systems s ON s.id = CAST(e.key AS INTEGER) "
+            "SELECT s.id, s.parent_id, s.hole_index, e.state FROM sync_entities e JOIN systems s ON s.id = CAST(e.key AS INTEGER) "
             "WHERE e.kind = 'system' AND (s.parent_id IS NOT json_extract(e.state, '$.f.placement[0]') "
             "OR s.hole_index IS NOT json_extract(e.state, '$.f.placement[1]'))").fetchall()
-        for key, shown_parent, text in misplaced:
+        for key, shown_parent, shown_hole, text in misplaced:
             state = EntityState.from_json(json.loads(text))
             parent, hole = state.placement
             if not state.exists:
                 continue
             if parent is None or self.store.has_system(parent):
                 self.store._update_row("system", key, {"parent_id": parent, "hole_index": hole})
-            elif shown_parent is not None:          # every member shows it unplaced until the parent is back
-                self.store._update_row("system", key, {"parent_id": None, "hole_index": None})
+            elif (shown_parent, shown_hole) != (None, hole):      # unplaced until the parent is back, but with its number
+                self.store._update_row("system", key, {"parent_id": None, "hole_index": hole})
 
     def _add_missing_links(self) -> None:
         """Show the connections and sigs of the merged state whose systems have come (back) to the map.
@@ -474,6 +515,8 @@ class LocalReplica:
             if changes:
                 store._update_row(entity, key, changes)
             return
+        if entity in NEEDED and NEEDED[entity] not in values:
+            return                                # nothing to show without it
         store._touch(entity, key)
         now = utc_now_iso()
         if entity == "system":

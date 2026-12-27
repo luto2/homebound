@@ -4,17 +4,26 @@
 """
 import base64
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+from cryptography.hazmat.primitives.hashes import SHA256
 
 from homebound.http import user_agent
 
 SSO_AUTHORIZE = "https://login.eveonline.com/v2/oauth/authorize"
 SSO_TOKEN = "https://login.eveonline.com/v2/oauth/token"
+SSO_KEYS = "https://login.eveonline.com/oauth/jwks"
+SSO_ISSUERS = ("https://login.eveonline.com", "login.eveonline.com")
+CLOCK_SKEW_SECONDS = 60
 ESI = "https://esi.evetech.net/latest"
+ERRORS_KEPT = 60                                 # of the error answers EVE allows an address a minute (100), for the jobs
 NPC_CORP_IDS = range(1_000_000, 2_000_000)       # NPC corporations have IDs in this range
 # what the receiving character's one-time admin link asks for: read payments, read map-limit
 # requests, send receipts
@@ -37,14 +46,50 @@ class SsoCharacter:
     refresh_token: str = ""
 
 
-def _jwt_payload(token: str) -> dict:
-    """Read the claims of an SSO access token.
+def _base64(text: str) -> bytes:
+    """Decode a part of a JWT."""
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
-    The token comes straight from the SSO token endpoint over TLS in exchange for our client
-    secret, so its origin is already proven; the signature isn't checked again here.
+
+def verified_claims(token: str, keys: list[dict], client_id: str, now: float) -> dict:
+    """Return the claims of an SSO access token after checking who signed it, for whom, and until when.
+
+    Args:
+        token: The JWT.
+        keys: EVE's public keys (the ``keys`` of its JWKS).
+        client_id: Our application, which has to be in the token's audience.
+        now: The time in seconds since 1970.
+
+    Raises:
+        ValueError: If anything about the token is wrong.
     """
-    payload = token.split(".")[1]
-    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    head, body, signature = token.split(".")
+    header = json.loads(_base64(head))
+    if header.get("alg") != "RS256":                     # the only one EVE uses; never what the token asks for
+        raise ValueError("the token isn't signed with RS256")
+    key = next((key for key in keys if key.get("kid") == header.get("kid") and key.get("kty") == "RSA"), None)
+    if key is None:
+        raise ValueError("the token is signed with an unknown key")
+    numbers = RSAPublicNumbers(int.from_bytes(_base64(key["e"])), int.from_bytes(_base64(key["n"])))
+    if numbers.n.bit_length() < 2048:
+        raise ValueError("the key of the token is too short")
+    try:
+        numbers.public_key().verify(_base64(signature), f"{head}.{body}".encode(), PKCS1v15(), SHA256())
+    except InvalidSignature as error:
+        raise ValueError("the token's signature is wrong") from error
+    claims = json.loads(_base64(body))
+    audience = claims.get("aud")
+    if claims.get("iss") not in SSO_ISSUERS:
+        raise ValueError("the token isn't from EVE's login")
+    if not {client_id, "EVE Online"} <= set([audience] if isinstance(audience, str) else audience or []):
+        raise ValueError("the token is for another application")
+    if not claims["exp"] > now - CLOCK_SKEW_SECONDS:
+        raise ValueError("the token has expired")
+    if claims.get("nbf", now) > now + CLOCK_SKEW_SECONDS:
+        raise ValueError("the token isn't valid yet")
+    if not str(claims["sub"]).startswith("CHARACTER:EVE:"):
+        raise ValueError("the token isn't for a character")
+    return claims
 
 
 class Eve:
@@ -53,7 +98,23 @@ class Eve:
     def __init__(self, client_id: str, client_secret: str, callback: str) -> None:
         """Keep the SSO application's credentials and its registered callback URL."""
         self.client_id, self.client_secret, self.callback = client_id, client_secret, callback
-        self.http = httpx.Client(timeout=20, headers={"User-Agent": user_agent("sync server; +https://github.com/luto2/homebound")})
+        self.keys: list[dict] = []           # EVE's public keys for its tokens
+        self.errors_left, self.errors_until = 100, 0.0       # EVE's error allowance as last heard, and when it starts anew
+        self.http = httpx.Client(timeout=20, headers={"User-Agent": user_agent("sync server; +https://github.com/luto2/homebound")},
+                                 event_hooks={"response": [self._count_errors]})
+
+    def _count_errors(self, response: httpx.Response) -> None:
+        """Remember how many error answers EVE still allows; past that it answers nobody at this address."""
+        left = response.headers.get("X-ESI-Error-Limit-Remain", "")
+        refused = response.status_code in (420, 429)
+        if refused or left.isdecimal():
+            seconds = response.headers.get("X-ESI-Error-Limit-Reset", "") or response.headers.get("Retry-After", "")
+            self.errors_left = 0 if refused else int(left)
+            self.errors_until = time.monotonic() + min(int(seconds) if seconds.isdecimal() else 60, 900)
+
+    def players_may_ask(self) -> bool:
+        """Return whether a player's lookup may ask EVE now, or the rest of the error allowance is kept for the jobs."""
+        return self.errors_left > ERRORS_KEPT or time.monotonic() >= self.errors_until
 
     def authorize_url(self, state: str, scopes: str = "") -> str:
         """Return the EVE login page to send the browser to."""
@@ -66,10 +127,19 @@ class Eve:
         response.raise_for_status()
         return response.json()
 
+    def _claims(self, token: str) -> dict:
+        """Check a token with EVE's public keys, which are fetched again when it names one we don't have."""
+        key_id = json.loads(_base64(token.split(".")[0])).get("kid")
+        if key_id not in [key.get("kid") for key in self.keys]:
+            response = self.http.get(SSO_KEYS)
+            response.raise_for_status()
+            self.keys = response.json()["keys"]
+        return verified_claims(token, self.keys, self.client_id, time.time())
+
     def login(self, code: str) -> SsoCharacter:
         """Trade the SSO callback code for the character it proves (with its scopes and refresh token)."""
         tokens = self._token({"grant_type": "authorization_code", "code": code})
-        claims = _jwt_payload(tokens["access_token"])
+        claims = self._claims(tokens["access_token"])
         scopes = claims.get("scp") or ()
         return SsoCharacter(int(claims["sub"].split(":")[-1]), claims["name"], claims["owner"],
                             (scopes,) if isinstance(scopes, str) else tuple(scopes), tokens.get("refresh_token", ""))
@@ -172,6 +242,10 @@ class FakeEve:
         _, char_id, name = code.split(":", 2)
         return SsoCharacter(int(char_id), name, self.owner_hashes.get(int(char_id), f"hash-{char_id}"),
                             RECEIVER_SCOPES, f"fake-refresh-{char_id}")
+
+    def players_may_ask(self) -> bool:
+        """The fake has no error allowance."""
+        return True
 
     def _check(self) -> None:
         """Raise when the fake is told to fail."""

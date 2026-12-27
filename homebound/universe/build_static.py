@@ -96,6 +96,8 @@ SCHEMA = """
 
 Progress = Callable[[str, float | None], None]   # (what is happening, fraction done or None)
 CHUNK = 1 << 20
+MAXIMUM_DOWNLOAD_BYTES = 1 << 30
+MAXIMUM_PAGE_BYTES = 1 << 22
 
 
 def fetch(url: str, destination: Path, refresh: bool, progress: Callable[[float | None], None] | None = None) -> Path:
@@ -120,12 +122,16 @@ def fetch(url: str, destination: Path, refresh: bool, progress: Callable[[float 
     partial = destination.with_name(destination.name + ".part")
     with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=600,
                                 context=ssl_context()) as response:
+        if not getattr(response, "url", url).startswith("https:"):
+            raise OSError(f"{url} led to an address without encryption")
         total = int(response.headers.get("Content-Length") or 0)
         done = 0
         with partial.open("wb") as file:
             while chunk := response.read(CHUNK):
                 file.write(chunk)
                 done += len(chunk)
+                if done > MAXIMUM_DOWNLOAD_BYTES:
+                    raise OSError(f"{url} is larger than expected")
                 if progress:
                     progress(min(done / total, 1.0) if total else None)
     partial.replace(destination)
@@ -227,7 +233,9 @@ def zkill_statics(system_id: int) -> list[str] | None:
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=30,
                                     context=ssl_context()) as response:
-            page = response.read()
+            if not getattr(response, "url", url).startswith("https:"):
+                return None
+            page = response.read(MAXIMUM_PAGE_BYTES)
     except (urllib.error.URLError, TimeoutError) as error:
         print(f"  zKill page for system {system_id} could not be read: {error}", file=sys.stderr)
         return None

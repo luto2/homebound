@@ -6,6 +6,7 @@ a Fortizar and four Customs Offices (plan-combat-scan.md, plan-structure-list.md
 import importlib.util
 import json
 import sqlite3
+import time
 import zipfile
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from conftest import HOME, SCAN, UNIVERSE, pick_system
+from homebound.logs.parser import parse_system_change
 from homebound.mapdb.store import Ship, Signature, Store, Structure
 from homebound.mapping import structures as structure_rules
 from homebound.mapping.scan_type_table import SCAN_TYPES
@@ -441,3 +443,12 @@ def test_a_structure_twice_in_one_paste_is_one_row(store) -> None:
     line = REAL_DSCAN.splitlines()[0] + "\n"
     result = merge_scan(store, HOME.id, parse_paste(line + line, UNIVERSE))
     assert result.structures_added == [("Fortizar", "J161940 - Perry")] and len(store.structures(HOME.id)) == 1
+
+
+def test_no_text_takes_long_to_read() -> None:
+    """Long runs that a pattern could split in many ways; the time must not grow with the square of the length."""
+    started = time.perf_counter()
+    parse_paste("ABC-123\tCosmic Signature\t\t\t" + "1" * 20_000 + "\t1 AU", UNIVERSE)
+    for text in ("Channel changed to Local : a" + " " * 20_000 + "x", "Local: a" + " " * 20_000 + "x"):
+        parse_system_change("[ 2026.12.27 10:00:00 ] EVE System > " + text)
+    assert time.perf_counter() - started < 1

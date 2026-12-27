@@ -25,7 +25,8 @@ export UV_PYTHON_PREFERENCE=only-system
 notify() {
     echo "$1"
     [ -n "${HB_DISCORD_WEBHOOK:-}" ] || return 0
-    "$REPO/.venv/bin/python" -c 'import json, sys; print(json.dumps({"content": sys.argv[1][:1900]}))' "$1" |
+    # the system's Python: this runs as root before the release is checked, so nothing from the checkout
+    python3 -I -c 'import json, sys; print(json.dumps({"content": sys.argv[1][:1900]}))' "$1" |
         curl -fsS -m 10 --retry 3 -H 'Content-Type: application/json' --data-binary @- "$HB_DISCORD_WEBHOOK" >/dev/null ||
         echo "Discord webhook failed"
 }
@@ -91,13 +92,18 @@ fi
 # /releases/latest is the newest published release that isn't a draft or a pre-release.
 tag=$(curl -fsS -m 10 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/$GITHUB_REPO/releases/latest" 2>/dev/null |
-    "$REPO/.venv/bin/python" -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' 2>/dev/null)
+    # the system's Python: this runs as root before the release is checked, so nothing from the checkout
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' 2>/dev/null)
 if [ -z "$tag" ]; then
     echo "GitHub not reachable or no published release; trying again next run"
     exit 0
 fi
+case "$tag" in
+    *[!A-Za-z0-9.-]*|[!A-Za-z0-9]*) problem "Homebound deploy: the release has a tag with an unusual name. Nothing deployed." ;;
+esac
 # An annotated tag's ^{} line is its commit; a lightweight tag has only the plain line.
 remote=$(git -C "$REPO" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" 2>/dev/null |
+    awk -v tag="refs/tags/$tag" '$2 == tag || $2 == tag "^{}"' |       # ls-remote also takes names that only end like it
     sort -k2 | tail -n 1 | cut -f1)
 if [ -z "$remote" ]; then
     echo "tag $tag not found on origin; trying again next run"
@@ -129,7 +135,7 @@ fi
 if ! git -C "$REPO" merge-base --is-ancestor "$remote" "refs/remotes/origin/$BRANCH"; then
     problem "Homebound deploy: release $tag ($(short "$remote")) isn't on $BRANCH at origin. Nothing deployed."
 fi
-if [ -n "$SIGNERS" ] && ! git -C "$REPO" -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-tag "$tag" 2>/dev/null; then
+if [ -n "$SIGNERS" ] && ! git -C "$REPO" -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-tag "refs/tags/$tag" 2>/dev/null; then
     problem "Homebound deploy: the tag $tag ($(short "$remote")) has no signature of an allowed signer. Nothing deployed."
 fi
 # Only a release that bumps the server's VERSION deploys; a client-only release leaves the server alone.

@@ -1,6 +1,9 @@
 """Where the session token is kept: the system keyring if there is one, else a 0600 file (plan §6)."""
+import hashlib
 import os
 from pathlib import Path
+
+from ..settings import Settings
 
 SERVICE = "homebound-sync"
 
@@ -20,6 +23,11 @@ def _keyring():
     return keyring
 
 
+def _readable_name(server: str) -> str:
+    """Return a file name that shows which server it is for, but isn't unique."""
+    return "sync_token_" + "".join(character if character.isalnum() else "_" for character in server)[:80]
+
+
 class TokenStore:
     """Keeps one session token per sync server."""
 
@@ -30,8 +38,12 @@ class TokenStore:
 
     def _file(self, server: str) -> Path:
         """Return the fallback file of a server."""
-        name = "".join(character if character.isalnum() else "_" for character in server)[:80]
-        return self.directory / f"sync_token_{name}"
+        return self.directory / f"{_readable_name(server)}_{hashlib.sha256(server.encode()).hexdigest()[:16]}"
+
+    def _older_file(self, server: str) -> Path | None:
+        """Return the file up to 1.0.8, which servers with similar addresses shared; None if it may be another's."""
+        name = _readable_name(server)
+        return self.directory / name if server == Settings.sync_server or name != _readable_name(Settings.sync_server) else None
 
     def load(self, server: str) -> str | None:
         """Return the stored token, or None."""
@@ -42,11 +54,13 @@ class TokenStore:
                     return token
             except Exception:   # noqa: BLE001
                 pass
-        path = self._file(server)
-        try:
-            return path.read_text().strip() or None
-        except OSError:
-            return None
+        for path in (self._file(server), self._older_file(server)):
+            try:
+                if path is not None and (token := path.read_text().strip()):
+                    return token
+            except OSError:
+                continue
+        return None
 
     def save(self, server: str, token: str) -> None:
         """Store a token."""
@@ -57,6 +71,7 @@ class TokenStore:
             except Exception:   # noqa: BLE001 - fall back to the file
                 pass
         self.directory.mkdir(parents=True, exist_ok=True)
+        self._forget_files(server)
         path = self._file(server)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w") as handle:
@@ -70,7 +85,10 @@ class TokenStore:
                 self.keyring.delete_password(SERVICE, server)
             except Exception:   # noqa: BLE001
                 pass
-        try:
-            self._file(server).unlink()
-        except OSError:
-            pass
+        self._forget_files(server)
+
+    def _forget_files(self, server: str) -> None:
+        """Delete the token's files."""
+        for path in (self._file(server), self._older_file(server)):
+            if path is not None:
+                path.unlink(missing_ok=True)

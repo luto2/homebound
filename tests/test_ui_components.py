@@ -572,6 +572,7 @@ def test_notification_arguments() -> None:
     arguments = notify_module.notification_arguments("Hi", "/tmp/icon.png", 1234)
     assert arguments[:2] == ["call", "--session"] and arguments[-1] == "1234"
     assert arguments[-4:] == ["'Hi'", "[]", "{}", "1234"]
+    assert "'&lt;a href=x&gt;&amp;'" in notify_module.notification_arguments("<a href=x>&", "/tmp/icon.png", 1234)
     assert "'/tmp/icon.png'" in arguments and "org.freedesktop.Notifications.Notify" in arguments
 
 

@@ -8,15 +8,28 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ## Unreleased
 
+## 1.1.0 (2026-12-27)
+
 ### Changed
 
 - Homebound is much faster on big maps. On a map with 500 systems, a jump shows up on another member's map in about 20 ms instead of 3 to 4 seconds, and your own map no longer freezes for a moment after each jump.
 - Jumps are noticed the moment EVE writes them to the log, instead of up to a second later.
 - Homebound uses almost no processor time while nothing happens.
 - The Linux AppImage is about a third smaller.
+- Signing in opens a page on your own computer first, and only the browser that opened it can finish the sign-in. If something else opens it too, Homebound asks you to start again.
+- Removing a member, or giving them a lower role, also ends the open invites they could know. Managers no longer see invites that make managers.
+- A character that enters or leaves an NPC corp has to sign in again, because characters are sold there. Without that, the seller of a character could still open the corp map of its buyer.
+- A cloud map holds at most 16 MB. When it is full you can still delete things and shorten notes.
+- Restoring settings from a backup keeps your sync server, the folders for backup copies and EVE's logs, and whether you share your location.
+- Homebound writes warnings and crashes to `homebound.log` in its data folder, which helps when you report a problem.
 
 ### Fixed
 
+- A missed payment no longer costs the other players in the same NPC corp their 7 days of grace.
+- After mapping offline for long, edits could be lost when they built on others that were still being sent. The server now takes them all, in order.
+- Two members' copies of a cloud map could keep different hole numbers for a system after both had scanned it at the same time, or after one deleted the system it hung under.
+- An edit the server refused could stay on your copy of a cloud map if the connection dropped right after.
+- Many security fixes in the app and the server, after a check against the OWASP standard.
 - A map with more than about 150 systems could not be loaded by a new member of a cloud map.
 - A map with more than 500 systems, connections and sigs together could not be made a cloud map.
 - Two members' copies of a cloud map could stay different when one deleted a system while the other linked something to it: a connection or a position was missing until Homebound was restarted.

@@ -196,6 +196,28 @@ def close_widgets() -> Iterator[None]:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+gc.disable()                    # collect_garbage does it
+TESTS_PER_COLLECTION = 50
+
+
+@pytest.fixture(autouse=True)
+def collect_garbage(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Free leftovers only here, on the main thread.
+
+    Python collects garbage on whichever thread happens to allocate. A leftover ``AppState`` freed on a test server's
+    thread can't stop its timers there, and Qt crashes when they fire (seen once, 2026-12-27, on Python 3.14). The
+    app's own objects of that kind live as long as the program.
+    """
+    yield
+    done = request.session.stash.get(COLLECTED, 0) + 1
+    request.session.stash[COLLECTED] = done
+    if done % TESTS_PER_COLLECTION == 0:
+        gc.collect()
+
+
+COLLECTED = pytest.StashKey[int]()
+
+
 class ModalResponder:
     """Answers modal dialogs and menus instead of blocking: records them and runs a handler.
 

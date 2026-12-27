@@ -12,7 +12,7 @@ from homebound.mapping.signature_parser import merge_signatures, parse_scanner_t
 from homebound.sync.engine import SyncEngine
 from homebound.sync.hlc import HybridClock
 from homebound.sync.local import LocalReplica
-from server_helpers import Harness
+from server_helpers import Harness, account
 
 C5 = pick_system("C5", exclude=(HOME.id,)).id
 C3 = pick_system("C3").id
@@ -343,10 +343,37 @@ def test_a_conflict_puts_the_server_version_back(pair) -> None:
     assert map_rows(bob.store) == map_rows(kira.store)
 
 
+def test_a_refused_edit_goes_away_although_the_connection_ended_before_the_snapshot(pair) -> None:
+    """The next join asks for the snapshot again."""
+    _, kira, bob = pair
+    bob.disconnect()
+    with bob.store.batch():
+        bob.store.add_system(C3, parent_id=HOME.id, hole_index=2)
+        bob.store.add_connection(HOME.id, C3)
+    with kira.store.batch():
+        kira.store.add_system(C2, parent_id=HOME.id, hole_index=2)
+        kira.store.add_connection(HOME.id, C2)
+    pump_all(kira)
+    bob.reader.join(10)
+    bob.inbox.get()                             # the end of the first connection
+    bob.connect()
+    while not bob.notices:
+        bob.engine.handle(bob.inbox.get(timeout=10))
+    bob.disconnect()
+    bob.reader.join(10)
+    while not bob.inbox.empty():                # what it never read
+        bob.inbox.get()
+    assert bob.store.has_system(C3) and bob.replica.needs_snapshot
+    bob.connect()
+    pump_all(kira, bob)
+    assert not bob.store.has_system(C3) and not bob.replica.needs_snapshot
+    assert map_rows(bob.store) == map_rows(kira.store)
+
+
 def test_a_viewer_edit_is_reverted(pair) -> None:
     """After a demotion to viewer, Bob's edit is refused and undone locally."""
     harness, kira, bob = pair
-    bob_id = harness.api("GET", "/api/account", bob.token).json()["account_id"]
+    bob_id = account(harness, bob.token)
     harness.api("PATCH", f"/api/maps/{kira.replica.map_id}/members/{bob_id}", kira.token, json={"role": "viewer"})
     pump_all(kira, bob)
     assert bob.engine.info(bob.replica.map_id).role == "viewer"
@@ -359,7 +386,7 @@ def test_a_viewer_edit_is_reverted(pair) -> None:
 def test_kicked_members_keep_a_local_map(pair) -> None:
     """Removing Bob unlinks his copy; it keeps its data and stays editable."""
     harness, kira, bob = pair
-    bob_id = harness.api("GET", "/api/account", bob.token).json()["account_id"]
+    bob_id = account(harness, bob.token)
     harness.api("DELETE", f"/api/maps/{kira.replica.map_id}/members/{bob_id}", kira.token)
     pump_all(kira, bob)
     assert bob.unlinked == ["not_member"] and bob.replica.map_id is None
@@ -420,6 +447,7 @@ def test_a_number_given_twice_stays_with_the_sig_that_reached_the_server_first(p
     assert any("BBB-200 is hole 2 now" in text and "number 1" in text for _, text in bob.notices)
     assert not kira.notices
     assert bob.store.system(C5).next_hole == kira.store.system(C5).next_hole == 2
+    assert bob.replica.entity("system", C5).fields == kira.replica.entity("system", C5).fields
     merge_signatures(kira.store, C5, wormhole_scan("CCC-300"))
     assert numbers(kira, C5)["CCC-300"] == 3                     # 2 isn't given again
     pump_all(kira, bob)
@@ -455,6 +483,35 @@ def test_a_system_detached_by_the_other_member_remembers_its_parent(pair) -> Non
     assert (detached.parent_id, detached.hole_index, detached.detached_from) == (None, 1, HOME.id)
     assert bob.replica.outbox() == []                  # local bookkeeping, nothing to send
 
+
+
+def test_a_late_answer_does_not_undo_a_newer_edit(pair) -> None:
+    """The server's number for the first edit arrives after the second one changed it again."""
+    _, _, bob = pair
+    bob.disconnect()
+    merge_signatures(bob.store, C5, wormhole_scan("BBB-200"))
+    time.sleep(0.01)
+    bob.store.update_signature(C5, "BBB-200", hole_index=7)
+    first = bob.replica.outbox()[0]["batch_id"]
+    bob.replica.acknowledge(first, 1, {f'signature:[{C5}, "BBB-200"]': {"hole_index": 2}})
+    assert numbers(bob, C5) == {"BBB-200": 7}
+    assert bob.replica.entity("signature", (C5, "BBB-200")).fields["hole_index"] == 7
+
+
+def test_a_system_moved_under_a_deleted_one_keeps_its_number_for_everyone(pair) -> None:
+    """Kira moves C3 under C5 while Bob, offline, deletes C5: both show C3 without a parent, but with its number."""
+    _, kira, bob = pair
+    kira.store.add_system(C3, parent_id=HOME.id, hole_index=2)
+    pump_all(kira, bob)
+    bob.disconnect()
+    kira.store.update_system(C3, parent_id=C5, hole_index=3)
+    bob.store.remove_system(C5)
+    pump_all(kira)
+    bob.connect()
+    pump_all(kira, bob)
+    pump_all(kira, bob)
+    shown = [(system.parent_id, system.hole_index) for system in (kira.store.system(C3), bob.store.system(C3))]
+    assert shown == [(None, 3), (None, 3)]
 
 
 def local_only(install: Install, work) -> None:
@@ -538,3 +595,16 @@ def test_the_upgrade_of_an_old_cloud_map_file_sends_its_bookmark_numbers(pair) -
     pump_all(kira, bob)
     pump_all(kira, bob)
     assert numbers(kira, C5) == numbers(bob, C5) == upgraded
+
+
+def test_a_file_linked_to_another_cloud_map_drops_the_edits_for_the_first(pair) -> None:
+    """They would go to the wrong map."""
+    _, kira, _ = pair
+    kira.disconnect()
+    kira.store.add_system(C3, parent_id=HOME.id, hole_index=2)
+    assert kira.replica.outbox()
+    map_id = kira.replica.map_id
+    kira.replica.link(map_id, "test")
+    assert kira.replica.outbox()                    # the same map again: they stay
+    kira.replica.link("another", "test")
+    assert kira.replica.outbox() == [] and kira.store.has_system(C3)

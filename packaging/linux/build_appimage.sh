@@ -7,6 +7,8 @@ cd "$ROOT"
 APPDIR=build/AppDir
 TOOL="${APPIMAGETOOL:-build/appimagetool-x86_64.AppImage}"
 TOOL_VERSION=1.9.1          # with its checksum: a new version changes both lines
+RUNTIME_VERSION=20251108    # the part that starts the AppImage; appimagetool would fetch the newest build unchecked
+RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 [ -x dist/homebound/homebound ] || { echo "dist/homebound is missing: run PyInstaller first" >&2; exit 1; }
@@ -17,6 +19,14 @@ if [ ! -x "$TOOL" ]; then
     echo "$TOOL_SHA256  $TOOL.download" | sha256sum --check --quiet
     chmod +x "$TOOL.download"
     mv "$TOOL.download" "$TOOL"
+fi
+
+RUNTIME="build/runtime-x86_64-$RUNTIME_VERSION"
+if [ ! -f "$RUNTIME" ]; then
+    mkdir -p build
+    curl -fsSL -o "$RUNTIME.download" "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-x86_64"
+    echo "$RUNTIME_SHA256  $RUNTIME.download" | sha256sum --check --quiet
+    mv "$RUNTIME.download" "$RUNTIME"
 fi
 
 rm -rf "$APPDIR"
@@ -35,6 +45,6 @@ cp packaging/icons/homebound.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/
 ln -s homebound.png "$APPDIR/.DirIcon"
 
 # CI runners have no FUSE; extract-and-run works everywhere
-APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$TOOL" --no-appstream \
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$TOOL" --no-appstream --runtime-file "$RUNTIME" \
     --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 --mksquashfs-opt -b --mksquashfs-opt 512K \
     "$APPDIR" "dist/Homebound-$VERSION-x86_64.AppImage"

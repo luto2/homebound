@@ -5,9 +5,11 @@ calls ``connection.send(message)`` for everything addressed to it and the socket
 out. All hub methods run on the server's one event loop.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import sqlite3
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -27,20 +29,57 @@ from .frames import SharedGroup, SharedMessage
 from .maps import EDIT_ROLES, MANAGE_ROLES, Maps
 
 log = logging.getLogger("homebound.server")
+security_log = logging.getLogger("homebound.security")
+
+
+def log_security_event(event: str, account_id: int | None, path: str, **details: Any) -> None:
+    """Log who did what where as one JSON object. Never pass a code or token."""
+    security_log.info(json.dumps({"event": event, "account": account_id, "path": path, **details}))
 TAIL_DAYS = 7
 TAIL_MAX_OPS = 10_000
+TAIL_MAX_BYTES = 16 * 1024 * 1024       # the edits kept per map for those who come back; without them they get the whole map
+WRITE_BURST, WRITE_SUSTAINED = 4 * 1024 * 1024, 20 * 1024      # bytes of edits per session: at once, then per second
 SERVER_CLIENT_ID = "00000000"          # the client ID of server-made ops (auto-prune); sorts below every client
 BURST, SUSTAINED = 20.0, 5.0           # batches per socket
 REQUEST_BURST = 60.0                   # joins and presence reports per socket, refilled at SUSTAINED per second
 PRESENCE_AFK_SECONDS = 3600
 PRESENCE_GONE_SECONDS = 600
+MAX_MAP_BYTES = 16 * 1024 * 1024       # the stored entities of a map; the app takes 64 MB (MAX_SNAPSHOT_BYTES)
+LONG_TEXT = 100                        # characters of a text that isn't kept once its entity is deleted
+MAX_LOGGED = 40                        # characters of a map ID in the log
+STATES_MAX_BYTES, ENTITY_BYTES = 64 * 1024 * 1024, 3100      # maps kept in memory; about what an entry takes besides its notes
+MAX_DETAIL = 300                       # characters of an error's detail, which can quote what was sent
+MAX_REFUSED = 1000                     # refused batches remembered per socket
+
+
+def forget_long_texts(entity: EntityState) -> None:
+    """Drop the long texts of a deleted entity, so deleting makes room on a full map.
+
+    Every copy of the map stays the same: only texts older than the delete go, and whatever brings the entity back
+    is newer than the delete and carries all its fields.
+    """
+    if entity.exists:
+        return
+    for name, value in list(entity.fields.items()):
+        if isinstance(value, str) and len(value) > LONG_TEXT and entity.clocks.get(name, "") < entity.dead:
+            del entity.fields[name]
+
+
+def memory_of(state: MapState) -> int:
+    """Return about how many bytes a map takes in memory. A text with a single emoji takes four for each character."""
+    return sum(ENTITY_BYTES + sum(sys.getsizeof(value) for value in entity.fields.values() if isinstance(value, str))
+               for entity in state.entities.values())
 
 
 @dataclass
 class TokenBucket:
-    """Allows ``burst`` actions at once and ``SUSTAINED`` per second after that."""
+    """Allows ``burst`` at once and ``rate`` (``SUSTAINED``) per second after that: actions, or bytes.
+
+    ``spend`` may take more than is left; the next one then waits until the bucket is filled again.
+    """
 
     burst: float
+    rate: float | None = None
     tokens: float = field(init=False)
     refilled: float = field(default_factory=time.monotonic)
 
@@ -48,15 +87,27 @@ class TokenBucket:
         """Start full."""
         self.tokens = self.burst
 
+    def delay(self) -> float:
+        """Fill up what the time since the last call gave; return the seconds until something is left (0: now)."""
+        now, rate = time.monotonic(), self.rate or SUSTAINED
+        self.tokens, self.refilled = min(self.burst, self.tokens + (now - self.refilled) * rate), now
+        return 0.0 if self.tokens >= 1 else (1 - self.tokens) / rate
+
+    def spend(self, amount: float) -> None:
+        """Use up some of it."""
+        self.tokens -= amount
+
     def allow(self) -> bool:
         """Use up one action if there is one left."""
-        now = time.monotonic()
-        self.tokens = min(self.burst, self.tokens + (now - self.refilled) * SUSTAINED)
-        self.refilled = now
-        if self.tokens < 1:
+        if self.delay():
             return False
-        self.tokens -= 1
+        self.spend(1)
         return True
+
+
+def refusal_key(map_id: object, batch_id: object) -> bytes:
+    """Return a short key for a batch, whatever a client named it."""
+    return hashlib.blake2b(json.dumps([map_id, batch_id]).encode(), digest_size=16).digest()
 
 
 @dataclass
@@ -73,7 +124,23 @@ class Connection:
     maps: set[str] = field(default_factory=set)
     batches: TokenBucket = field(default_factory=lambda: TokenBucket(BURST))
     requests: TokenBucket = field(default_factory=lambda: TokenBucket(REQUEST_BURST))
+    refused: dict[bytes, str] = field(default_factory=dict)   # refusal_key -> code
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    def remember_refusal(self, map_id: str, batch_id: str, code: str) -> bytes:
+        """Keep the answer to a batch, for the case that the app sent it again before it read the answer.
+
+        The app forgets a refused batch, so accepting it later would leave its map without the edit. The key is
+        a hash: the client chooses how long the names are.
+
+        Returns:
+            The key.
+        """
+        if len(self.refused) >= MAX_REFUSED:
+            self.refused.pop(next(iter(self.refused)))
+        key = refusal_key(map_id, batch_id)
+        self.refused[key] = code
+        return key
 
     def send(self, message: dict) -> None:
         """Send a message, without what the client's protocol doesn't know (the version gate)."""
@@ -90,6 +157,7 @@ class Presence:
     at: float                                            # monotonic time of the report
     at_iso: str
     connection_id: str
+    account_id: int = 0
     gone_since: float | None = None                      # its socket closed at this time
     afk_sent: bool = False                               # the AFK change was announced
     state: str | None = None                             # "online" | "recent" | None (not said; protocol 2)
@@ -103,6 +171,7 @@ class Outgoing:
     to: Connection | None = None
     map_id: str = ""
     exclude: Connection | None = None
+    refusal: bytes | None = None                        # what ``to`` remembers because of it
 
 
 class Hub:
@@ -125,6 +194,11 @@ class Hub:
         self.system_exists = system_exists
         self.status_of = status_of or (lambda map_id, account_id: {"state": "active", "read_only_reason": None})
         self.character_names = character_names or (lambda account_id: {})
+        self.weights: dict[str, int] = {}                    # map -> memory_of() when it was loaded or last looked at
+        self.sizes: dict[str, int] = {}                      # see size()
+        self.tails: dict[str, int] = {}                      # map -> bytes of its kept edits, at least
+        self.budgets: dict[str, TokenBucket] = {}             # session -> what it may still write
+        self.refusals: dict[tuple, float] = {}               # (account, map, code) -> when it was logged
         self.states: dict[str, MapState] = {}
         self.subscribers: dict[str, dict[str, Connection]] = {}
         self.presence: dict[str, dict[int, Presence]] = {}
@@ -144,18 +218,26 @@ class Hub:
         Returns:
             How many were closed.
         """
-        closed = 0
-        for connection in list(self.connections.values()):
-            code = problem_of(connection.session_hash)
-            if code is None:
-                continue
-            connection.closed = True
-            self.disconnect(connection)
-            connection.send({"t": "bye", "reason": "session_revoked"} if code == "unauthorized"
-                            else {"t": "error", "code": code})
-            connection.deliver(None)
-            closed += 1
-        return closed
+        return sum(self._end(connection, problem_of(connection.session_hash)) for connection in list(self.connections.values()))
+
+    def _end(self, connection: Connection, code: str | None) -> bool:
+        """Close a socket because of an error code of its session; None: leave it open."""
+        if code is None:
+            return False
+        connection.closed = True
+        self.disconnect(connection)
+        connection.send({"t": "bye", "reason": "session_revoked"} if code == "unauthorized" else {"t": "error", "code": code})
+        connection.deliver(None)
+        return True
+
+    def _end_if_over(self, connection: Connection) -> None:
+        """Close a socket whose session ended since the last look, before anything it sent is applied.
+
+        Its edits aren't rejected: the app keeps them and sends them after the next sign-in.
+        """
+        if self.session_problem is not None and connection.session_hash:
+            stored_hash, find = connection.session_hash, self.session_problem
+            self._end(connection, self._known(("session", stored_hash), lambda: find(stored_hash)))
 
     @staticmethod
     def clock_ahead(ops: list[Op]) -> bool:
@@ -170,13 +252,84 @@ class Hub:
     def state(self, map_id: str) -> MapState:
         """Return a map's merged state, loading it from the database the first time."""
         if map_id not in self.states:
+            self.weights.pop(map_id, None)
             self.states[map_id] = MapState({
                 (row["kind"], key_from_text(row["key"])): EntityState.from_json(json.loads(row["state"]))
                 for row in self.db.all("SELECT kind, key, state FROM entities WHERE map_id=?", (map_id,))})
+            self.forget_unused_states()
+        else:
+            self.states[map_id] = self.states.pop(map_id)       # the last one is the one used last
         return self.states[map_id]
+
+    def forget_unused_states(self) -> None:
+        """Keep only so much in memory: the maps nobody used for longest are loaded again when they are needed."""
+        self.weights = {map_id: self.weights.get(map_id) or memory_of(state) for map_id, state in list(self.states.items())}
+        total = sum(self.weights.values())
+        for map_id in list(self.weights)[:-1]:
+            if total <= STATES_MAX_BYTES:
+                break
+            total -= self.weights.pop(map_id)
+            self.states.pop(map_id, None)
+
+    def size(self, map_id: str) -> int:
+        """Return about how many bytes a map's entities take: what a push adds counts, what it replaces isn't taken off
+        until the size is read from the database again, which happens before a map counts as full."""
+        size = self.sizes.get(map_id)
+        if size is None or size > MAX_MAP_BYTES:
+            size = self.sizes[map_id] = self.db.value("SELECT sum(length(state)) FROM entities WHERE map_id=?", (map_id,)) or 0
+        return size
+
+    @staticmethod
+    def _grows(state: MapState, after: MapState, ops: list[Op]) -> bool:
+        """Return whether a batch makes the stored map bigger (a full one still takes deletes and shorter notes).
+
+        Only the merged result counts: an old op changes nothing, whatever it says.
+        """
+        def stored(entity: EntityState | None) -> int:
+            if entity is None:
+                return 0
+            kept = EntityState(dict(entity.fields), entity.clocks, entity.alive, entity.dead)
+            forget_long_texts(kept)
+            return len(json.dumps(kept.to_json()))
+        written = {(op.entity, op.key) for op in ops if not op.delete}
+        grown = 0
+        for key in {(op.entity, op.key) for op in ops}:
+            change = stored(after.get(*key)) - stored(state.get(*key))
+            grown += change if key in written else min(change, 0)        # a delete adds its time
+        return grown > 0
+
+    def _note_refusal(self, connection: Connection, map_id: Any, code: str) -> None:
+        """Log that a socket wanted something it may not do, once a minute for the same thing."""
+        if code not in ("read_only", "not_member", "forbidden", "rate_limited", "invalid", "too_large", "clock_ahead"):
+            return
+        now, what = time.monotonic(), (connection.account_id, map_id if isinstance(map_id, str) else None, code)
+        if now - self.refusals.get(what, -60.0) < 60:
+            return
+        if len(self.refusals) >= 1000:
+            self.refusals = {key: at for key, at in self.refusals.items() if now - at < 60}
+        self.refusals[what] = now
+        log_security_event("refused", connection.account_id, "/ws", map=what[1] and what[1][:MAX_LOGGED], code=code)
+
+    def _keep_tail_short(self, map_id: str, seq: int, added: int) -> None:
+        """Count the bytes of a map's kept edits, and drop the older half once there are too many."""
+        if map_id not in self.tails:
+            self.tails[map_id] = self.db.value("SELECT sum(length(payload)) FROM ops WHERE map_id=?", (map_id,)) or 0
+        else:
+            self.tails[map_id] += added
+        if self.tails[map_id] <= TAIL_MAX_BYTES:
+            return
+        kept = 0
+        for row in self.db.all("SELECT seq, length(payload) AS bytes FROM ops WHERE map_id=? ORDER BY seq DESC", (map_id,)):
+            if kept + row["bytes"] > TAIL_MAX_BYTES // 2 and row["seq"] != seq:
+                self.db.execute_quietly("DELETE FROM ops WHERE map_id=? AND seq <= ?", (map_id, row["seq"]))
+                break
+            kept += row["bytes"]
+        self.tails[map_id] = kept
 
     def forget(self, map_id: str) -> None:
         """Drop a deleted map from memory and close it for everyone who joined it."""
+        self.sizes.pop(map_id, None)
+        self.tails.pop(map_id, None)
         self.states.pop(map_id, None)
         self.presence.pop(map_id, None)
         for connection in list(self.subscribers.pop(map_id, {}).values()):
@@ -190,31 +343,34 @@ class Hub:
     # ------------------------------------------------------------ join / leave
     def join(self, connection: Connection, map_id: str | None, last_seq: int, request_id: Any = None) -> None:
         """Join a map: send the missing ops (or a snapshot), then the status, members and presence."""
-        if not isinstance(map_id, str) or not self.maps.map(map_id):
-            connection.send({"t": "error", "re": request_id, "map": map_id, "code": "map_deleted"})
-            return
-        if self.maps.role(map_id, connection.account_id) is None:
-            connection.send({"t": "error", "re": request_id, "map": map_id, "code": "not_member"})
-            return
-        if not connection.requests.allow():
-            connection.send({"t": "error", "re": request_id, "map": map_id, "code": "rate_limited", "retry_after": 1})
-            return
-        connection.maps.add(map_id)
-        self.subscribers.setdefault(map_id, {})[connection.id] = connection
-        seq = self.seq(map_id)
-        first_in_tail = self.db.value("SELECT min(seq) FROM ops WHERE map_id=?", (map_id,), seq + 1)
-        if isinstance(last_seq, int) and 0 < last_seq <= seq and last_seq >= first_in_tail - 1:
-            batches = [self._batch_message(row) for row in self.db.all(
-                "SELECT * FROM ops WHERE map_id=? AND seq > ? ORDER BY seq", (map_id, last_seq))]
-            connection.send({"t": "ops_since", "re": request_id, "map": map_id, "from_seq": last_seq,
-                             "to_seq": seq, "batches": batches})
-        else:
-            entities = [{"e": entity, "k": key_to_json(entity, key), **state.to_json()}
-                        for (entity, key), state in self.state(map_id).entities.items()]
-            connection.send({"t": "snapshot", "re": request_id, "map": map_id, "seq": seq, "entities": entities})
-        self.send_status(map_id, connection)
-        connection.send({"t": "members", "map": map_id, "members": self.maps.members(map_id)})
-        connection.send({"t": "presence_all", "map": map_id, "entries": self.presence_entries(map_id)})
+        with self.db.lock:              # a job that removes the member runs before the check or after the join, not between
+            if not isinstance(map_id, str) or not self.maps.map(map_id):
+                connection.send({"t": "error", "re": request_id, "map": map_id, "code": "map_deleted"})
+                return
+            if self.maps.role(map_id, connection.account_id) is None:
+                self._note_refusal(connection, map_id, "not_member")
+                connection.send({"t": "error", "re": request_id, "map": map_id, "code": "not_member"})
+                return
+            if not connection.requests.allow():
+                connection.send({"t": "error", "re": request_id, "map": map_id, "code": "rate_limited", "retry_after": 1})
+                return
+            connection.maps.add(map_id)
+            self.subscribers.setdefault(map_id, {})[connection.id] = connection
+            log_security_event("joined", connection.account_id, "/ws", map=map_id)
+            seq = self.seq(map_id)
+            first_in_tail = self.db.value("SELECT min(seq) FROM ops WHERE map_id=?", (map_id,), seq + 1)
+            if isinstance(last_seq, int) and 0 < last_seq <= seq and last_seq >= first_in_tail - 1:
+                batches = [self._batch_message(row) for row in self.db.all(
+                    "SELECT * FROM ops WHERE map_id=? AND seq > ? ORDER BY seq", (map_id, last_seq))]
+                connection.send({"t": "ops_since", "re": request_id, "map": map_id, "from_seq": last_seq,
+                                 "to_seq": seq, "batches": batches})
+            else:
+                entities = [{"e": entity, "k": key_to_json(entity, key), **state.to_json()}
+                            for (entity, key), state in self.state(map_id).entities.items()]
+                connection.send({"t": "snapshot", "re": request_id, "map": map_id, "seq": seq, "entities": entities})
+            self.send_status(map_id, connection)
+            connection.send({"t": "members", "map": map_id, "members": self.maps.members(map_id)})
+            connection.send({"t": "presence_all", "map": map_id, "entries": self.presence_entries(map_id)})
 
     def leave(self, connection: Connection, map_id: str | None) -> None:
         """Stop sending a map's changes to a socket."""
@@ -229,8 +385,8 @@ class Hub:
         for map_id in list(connection.maps):
             self.leave(connection, map_id)
         now = time.monotonic()
-        for entries in self.presence.values():
-            for entry in entries.values():
+        for entries in list(self.presence.values()):
+            for entry in list(entries.values()):
                 if entry.connection_id == connection.id and entry.gone_since is None:
                     entry.gone_since = now
 
@@ -264,6 +420,23 @@ class Hub:
         for _, error in self.push_all([(connection, message)]):
             raise error
 
+    def push_delay(self, connection: Connection, size: int) -> float:
+        """Count a push of ``size`` bytes against the limits, or return the seconds until it may run.
+
+        It has to wait, not be refused: a later edit may need this one, and would be lost without it.
+        """
+        if len(self.budgets) >= 1000:
+            self.budgets = {key: each for key, each in self.budgets.items() if each.delay() or each.tokens < each.burst}
+        # per session, not per account: a thief with one must not hold up the owner's edits
+        budget = self.budgets.setdefault(connection.session_hash or f"account {connection.account_id}",
+                                         TokenBucket(WRITE_BURST, WRITE_SUSTAINED))
+        if delay := max(budget.delay(), connection.batches.delay()):
+            self._note_refusal(connection, None, "rate_limited")
+            return delay
+        budget.spend(size)
+        connection.batches.spend(1)
+        return 0.0
+
     def push_all(self, pushes: list[tuple[Connection, dict]]) -> list[tuple[Connection, Exception]]:
         """Run several pushes in order and commit them together; nothing is sent before they are saved.
 
@@ -274,17 +447,21 @@ class Hub:
             The failures, by their connection. Pushes of the other sockets went through.
         """
         with self.db.lock:
+            for connection in {connection.id: connection for connection, _ in pushes}.values():
+                if not connection.closed:
+                    self._end_if_over(connection)
             pushes = [push for push in pushes if not push[0].closed]
             if not pushes:
                 return []
             outgoing: list[Outgoing] = []
-            spent = {connection.id: (connection.batches, connection.batches.tokens, connection.batches.refilled)
-                     for connection, _ in pushes}
             try:
                 with self.db.transaction():
                     for connection, message in pushes:
                         self._push(connection, message, outgoing)
             except Exception as error:   # noqa: BLE001 - the caller handles it
+                for item in outgoing:                     # they are checked again
+                    if item.to is not None and item.refusal is not None:
+                        item.to.refused.pop(item.refusal, None)
                 for _, message in pushes:                 # nothing was saved: load what is in the database again
                     if isinstance(message.get("map"), str):
                         self.states.pop(message["map"], None)
@@ -293,8 +470,6 @@ class Hub:
                     for connection in failed:
                         connection.closed = True
                     return [(connection, error) for connection in failed]
-                for batches, tokens, refilled in spent.values():       # they run again, but count once
-                    batches.tokens, batches.refilled = tokens, refilled
                 return [failure for push in pushes for failure in self.push_all([push])]
             self._send_all(outgoing)
         return []
@@ -316,9 +491,16 @@ class Hub:
         """Check and apply one push; what is to be sent goes into ``outgoing``."""
         map_id, batch_id, request_id = message.get("map"), message.get("batch_id"), message.get("id")
 
+        role: str | None = None
+
         def reject(code: str, detail: str = "", current: list | None = None, **extra) -> None:
+            self._note_refusal(connection, map_id, code)
             outgoing.append(Outgoing({"t": "reject", "re": request_id, "map": map_id, "batch_id": batch_id,
-                                      "code": code, "detail": detail, "current": current or [], **extra}, to=connection))
+                                      "code": code, "detail": detail[:MAX_DETAIL], "current": current or [], **extra}, to=connection))
+            # without a role the app sends nothing for this map again
+            if role is not None and isinstance(map_id, str) and isinstance(batch_id, str) \
+                    and refusal_key(map_id, batch_id) not in connection.refused:
+                outgoing[-1].refusal = connection.remember_refusal(map_id, batch_id, code)
 
         if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 64:
             reject("invalid", "bad batch_id")
@@ -334,6 +516,9 @@ class Hub:
         if role is None:
             reject("not_member")
             return
+        if refused := connection.refused.get(refusal_key(map_id, batch_id)):
+            reject(refused, "refused before")
+            return
         seen = self.db.one("SELECT seq FROM seen_batches WHERE map_id=? AND batch_id=?", (map_id, batch_id))
         if seen:     # a resend of a batch that was applied: the same ack again
             row = self.db.one("SELECT stamped FROM ops WHERE map_id=? AND seq=?", (map_id, seen["seq"]))
@@ -347,9 +532,6 @@ class Hub:
         status = self._known(("status", map_id, account_id), lambda: self.status_of(map_id, account_id))
         if status.get("state") in ("read_only", "deleted"):
             reject("read_only", status.get("read_only_reason") or "This map is read-only.")
-            return
-        if not connection.batches.allow():
-            reject("rate_limited", retry_after=1)
             return
         raw_ops = message.get("ops")
         if isinstance(raw_ops, list) and len(raw_ops) > MAX_BATCH_OPS:
@@ -378,6 +560,9 @@ class Hub:
             after = check_batch(state, ops, self.system_exists)
         except BatchRejected as error:
             reject(error.code, error.detail, self._current(map_id, error.current))
+            return
+        if self.size(map_id) > MAX_MAP_BYTES and self._grows(state, after, ops):
+            reject("too_large", "This map holds too much text.")
             return
         for op in ops:
             self.clock.observe(op.hlc)
@@ -428,13 +613,19 @@ class Hub:
             for entity, key in dict.fromkeys((op.entity, op.key) for op in ops):
                 entity_state = state.get(entity, key)
                 assert entity_state is not None      # apply_batch stored every entity of the ops
+                forget_long_texts(entity_state)
+                text = json.dumps(entity_state.to_json())
+                if map_id in self.sizes:
+                    self.sizes[map_id] += len(text)
                 self.db.execute_quietly(
                     "INSERT OR REPLACE INTO entities (map_id, kind, key, state) VALUES (?,?,?,?)",
-                    (map_id, entity, key_text(key), json.dumps(entity_state.to_json())))
+                    (map_id, entity, key_text(key), text))
+            text = json.dumps(payload)
             self.db.execute_quietly(
                 "INSERT INTO ops (map_id, seq, batch_id, account_id, payload, stamped, received_at) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (map_id, seq, batch_id, account_id, json.dumps(payload), json.dumps(stamped), iso(now)))
+                (map_id, seq, batch_id, account_id, text, json.dumps(stamped), iso(now)))
+            self._keep_tail_short(map_id, seq, len(text))
             self.db.execute_quietly("INSERT INTO seen_batches (map_id, batch_id, seq) VALUES (?,?,?)",
                                     (map_id, batch_id, seq))
             home = next((op for op in ops if op.entity == "setting" and op.key == "home_system" and not op.delete), None)
@@ -514,6 +705,7 @@ class Hub:
         """Return a new HLC value of the server's clock."""
         return self.clock.tick()
 
+    session_problem: Callable[[str], str | None] | None = None   # session hash -> error code (set by the service)
     home_resolver: Callable[[str], int | None] | None = None   # system name -> ID (set by the app)
 
     def _home_id(self, state: MapState) -> int | None:
@@ -545,10 +737,11 @@ class Hub:
     def report_presence(self, connection: Connection, message: dict) -> None:
         """Take a presence report (opt-in, per character and map) and broadcast it."""
         map_id, char_id, system_id = message.get("map"), message.get("char_id"), message.get("system_id")
-        if map_id not in connection.maps or not isinstance(char_id, int) or isinstance(char_id, bool):
+        if not isinstance(map_id, str) or map_id not in connection.maps or not isinstance(char_id, int) or isinstance(char_id, bool):
             return
         names = self.character_names(connection.account_id)
         if char_id not in names:
+            self._note_refusal(connection, map_id, "forbidden")
             connection.send({"t": "error", "map": map_id, "code": "forbidden",
                              "detail": "That character isn't linked to your account."})
             return
@@ -559,7 +752,9 @@ class Hub:
                 and previous.system_id == system_id and previous.state == state:
             return   # the same again within a second
         if system_id is None:                       # never limited: a character that stops sharing must disappear
-            if entries.pop(char_id, None) is not None:
+            with self.db.lock:                      # jobs on other threads go through the entries
+                gone = entries.pop(char_id, None)
+            if gone is not None:
                 self._broadcast_presence(map_id, {"char_id": char_id, "name": names[char_id], "system_id": None,
                                                   "at": iso(utc_now()), "afk": False, "state": None})
             return
@@ -569,8 +764,9 @@ class Hub:
         if not connection.requests.allow():
             return
         entry = Presence(char_id, names[char_id], system_id, time.monotonic(), iso(utc_now()), connection.id,
-                         state=state)
-        entries[char_id] = entry
+                         connection.account_id, state=state)
+        with self.db.lock:
+            entries[char_id] = entry
         self._broadcast_presence(map_id, self._presence_json(entry))
 
     def _presence_json(self, entry: Presence, now: float | None = None) -> dict:
@@ -581,7 +777,8 @@ class Hub:
 
     def presence_entries(self, map_id: str) -> list[dict]:
         """Return everyone shown on a map now."""
-        return [self._presence_json(entry) for entry in self.presence.get(map_id, {}).values()]
+        with self.db.lock:
+            return [self._presence_json(entry) for entry in self.presence.get(map_id, {}).values()]
 
     def _broadcast_presence(self, map_id: str, entry: dict) -> None:
         """Send one presence change to every socket on a map (all roles see presence)."""
@@ -593,12 +790,16 @@ class Hub:
         Returns:
             The number of entries dropped.
         """
+        with self.db.lock:
+            self.weights.clear()
+            self.forget_unused_states()         # maps also grow after they were loaded
         now = time.monotonic() if now is None else now
         dropped = 0
-        for map_id, entries in self.presence.items():
+        for map_id, entries in list(self.presence.items()):
             for char_id, entry in list(entries.items()):
                 if entry.gone_since is not None and now - entry.gone_since > PRESENCE_GONE_SECONDS:
-                    del entries[char_id]
+                    if entries.pop(char_id, None) is None:
+                        continue
                     dropped += 1
                     self._broadcast_presence(map_id, {"char_id": char_id, "name": entry.name, "system_id": None,
                                                       "at": iso(utc_now()), "afk": False, "state": None})
@@ -608,12 +809,15 @@ class Hub:
         return dropped
 
     def drop_presence_of(self, account_id: int, map_id: str) -> None:
-        """Remove a removed member's characters from a map's presence."""
-        names = self.character_names(account_id)
-        for char_id in names:
-            if self.presence.get(map_id, {}).pop(char_id, None) is not None:
-                self._broadcast_presence(map_id, {"char_id": char_id, "name": names[char_id], "system_id": None,
-                                                  "at": iso(utc_now()), "afk": False, "state": None})
+        """Remove a removed member's characters from a map's presence, also one unlinked since it was reported."""
+        with self.db.lock:
+            entries = self.presence.get(map_id, {})
+            gone = [entry for entry in entries.values() if entry.account_id == account_id]
+            for entry in gone:
+                del entries[entry.char_id]
+        for entry in gone:
+            self._broadcast_presence(map_id, {"char_id": entry.char_id, "name": entry.name, "system_id": None,
+                                              "at": iso(utc_now()), "afk": False, "state": None})
 
 
 class PushGroup:

@@ -3,6 +3,8 @@ import json
 import sys
 import zipfile
 from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import NoReturn
 
 import pytest
@@ -756,3 +758,14 @@ def test_deleting_a_remembered_name_clears_it_on_the_map(state, kwin, modal) -> 
     assert dialog.delete_alias(child.id) is False               # nothing left to delete
     with pytest.raises(ValueError):
         dialog.delete_alias(0)
+
+def test_a_backup_cannot_put_markup_into_the_list(dialog, monkeypatch) -> None:
+    """Qt would load the picture in a tooltip, for example from a network share."""
+    picture = '<img src="file://///attacker.example/share/x.png">'
+    infos = [backup_module.BackupInfo(Path(f"{number}.zip"), datetime.now(timezone.utc), "manual", {picture: {}}, damaged=damaged,
+                               skipped={picture: "broken"}) for number, damaged in enumerate(("", picture))]
+    monkeypatch.setattr(dialog_module.backup, "list_backups", lambda check=False: infos)
+    assert dialog.refresh_backups() == 2
+    for row in range(2):
+        shown = dialog.backup_list.topLevelItem(row).toolTip(2)
+        assert "attacker.example" in shown and "<img" not in shown

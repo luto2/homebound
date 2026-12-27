@@ -616,6 +616,16 @@ def test_restore_checks_names_and_file(settings, tmp_path) -> None:
         restore_maps(tmp_path / "junk.zip", ["Main"], False, settings)
 
 
+def test_restore_refuses_a_map_that_unpacks_to_too_much(settings, monkeypatch) -> None:
+    """Nothing of it stays behind."""
+    path = create_backup("manual", settings)
+    before, files = dict(settings.maps), sorted(settings.map_path("Main").parent.glob("*.db"))
+    monkeypatch.setattr(backup_module, "MAX_MAP_FILE_BYTES", 1000)
+    with pytest.raises(BackupError, match="too large"):
+        restore_maps(path, ["Main"], False, settings)
+    assert settings.maps == before and sorted(settings.map_path("Main").parent.glob("*.db")) == files
+
+
 def test_restore_with_a_hash_in_the_temp_folder_keeps_the_map(settings, monkeypatch, tmp_path) -> None:
     """Unpacking into a temp folder with a ``#`` in its name still restores the backup's map."""
     path = create_backup("manual", settings)
@@ -694,10 +704,14 @@ def test_restore_settings_keeps_map_list(monkeypatch, tmp_path, qt_application) 
     settings.overlay_opacity = 0.6
     path = state.backup("manual")
     settings.overlay_opacity = 0.8
+    ours = {"sync_server": "https://ours.example", "log_directory": "/ours", "sync_presence": {"map": [1]}, "sync_presence_state": False}
+    for name, value in ours.items():
+        setattr(settings, name, value)
     settings.add_map("Later")
     restored = state.restore_backup(path, [], replace=False, restore_settings=True)
     assert restored == {} and settings.overlay_opacity == 0.6 and "Later" in settings.maps
     assert settings.home_system == HOME.name
+    assert {name: getattr(settings, name) for name in ours} == ours         # a backup from someone else can't change them
     assert any(info.reason == "restore" for info in list_backups())
     assert json.loads(settings_file(tmp_path).read_text())["overlay_opacity"] == 0.6
     state.stop()

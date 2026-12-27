@@ -22,8 +22,8 @@ from homebound_server.__main__ import UVICORN_OPTIONS
 from homebound_server.app import create_app
 from homebound_server.db import iso, utc_now
 from homebound_server.frames import SharedGroup, SharedMessage
-from homebound_server.hub import BURST, Connection, PushGroup, TokenBucket
-from server_helpers import Harness, free_port, run_app, setup_map, system_op
+from homebound_server.hub import Connection, PushGroup
+from server_helpers import Harness, account, free_port, run_app, setup_map, system_op
 from test_fast_paths import SYSTEMS
 
 
@@ -69,7 +69,6 @@ class Members:
             messages = message.messages if isinstance(message, SharedGroup) else [message]
             got.extend(json.loads(json.dumps(each)) for each in messages)
         connection = Connection(account_id, client_id, deliver, protocol=protocol)
-        connection.batches.allow = lambda: True              # no rate limit here
         self.harness.service.hub.join(connection, self.map_id, 0)
         got.clear()
         self.got.append(got)
@@ -235,8 +234,8 @@ def test_a_removed_member_is_told_and_a_revoked_socket_closed(server) -> None:
         link.send(json.dumps({"t": "join", "map": map_id, "last_seq": 0}))
         while json.loads(link.recv(timeout=5))["t"] != "presence_all":
             pass
-        account = harness.api("GET", "/api/account", bob).json()["account_id"]
-        harness.api("DELETE", f"/api/maps/{map_id}/members/{account}", kira)
+        bob_id = account(harness, bob)
+        harness.api("DELETE", f"/api/maps/{map_id}/members/{bob_id}", kira)
         while (message := json.loads(link.recv(timeout=5))).get("code") != "not_member":
             assert message["t"] in ("members", "status")
         harness.api("POST", "/api/logout", bob)
@@ -301,8 +300,8 @@ def a_push(members: Members, place: int, number: int, notes: str = "x") -> tuple
         system_op(SYSTEMS[1 + number % 9], 1000 + number, "ab"[place] * 8, notes=notes)]}
 
 
-def test_a_group_that_runs_again_counts_once_for_the_rate_limit(monkeypatch) -> None:
-    """Someone else's failing push must not use up a member's burst."""
+def test_a_failing_push_does_not_stop_the_others_of_its_group(monkeypatch) -> None:
+    """The group runs again one by one, and everyone else's edits are saved."""
     members = Members()
     hub, real = members.harness.service.hub, members.harness.service.hub._apply
 
@@ -311,9 +310,8 @@ def test_a_group_that_runs_again_counts_once_for_the_rate_limit(monkeypatch) -> 
             raise RuntimeError("boom")
         return real(map_id, ops, *rest, **options)
     monkeypatch.setattr(hub, "_apply", breaking)
-    members.sockets[0].batches = TokenBucket(BURST)
-    hub.push_all([a_push(members, 0, number) for number in range(int(BURST))] + [a_push(members, 1, 100, "boom")])
-    assert [message["t"] for message in members.got[0]] == ["ack"] * int(BURST)
+    hub.push_all([a_push(members, 0, number) for number in range(20)] + [a_push(members, 1, 100, "boom")])
+    assert [message["t"] for message in members.got[0]] == ["ack"] * 20
 
 
 def test_a_locked_database_ends_the_sockets_of_the_group(monkeypatch) -> None:

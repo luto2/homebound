@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,7 +14,7 @@ from conftest import HOME
 from homebound.sync.hlc import format_hlc
 from homebound.sync.protocol import MAX_MESSAGE_BYTES
 from homebound_server.__main__ import HideQuery, set_up_logging
-from server_helpers import Harness, Socket, setup_map, system_op
+from server_helpers import Harness, Socket, account, setup_map, system_op
 
 A, B = "aaaaaaaa", "bbbbbbbb"
 KIRA, BOB, ALT = 91000001, 91000002, 91000003
@@ -145,7 +146,7 @@ def test_a_sold_character_gives_the_seller_nothing(harness) -> None:
     token = harness.login(KIRA, "Kira")
     link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
     token = harness.login(ALT, "Alt", link=link, token=token)
-    account_id = harness.api("GET", "/api/account", token).json()["account_id"]
+    account_id = account(harness, token)
     harness.eve.corps[ALT] = 1000044                                # sold: through an NPC corp ...
     assert harness.service.poll_affiliations()["flagged"] == [ALT]
     harness.eve.corps[ALT] = 98000777                               # ... into the buyer's
@@ -158,6 +159,38 @@ def test_a_sold_character_gives_the_seller_nothing(harness) -> None:
     assert needs == {KIRA: False, ALT: True}
     harness.login(ALT, "Alt")                                       # not sold after all: its own login brings it back
     assert harness.service.corps.account_in_corp(account_id, 98000777)
+
+
+def test_a_login_that_overlaps_the_corp_check_does_not_hide_a_sale(harness) -> None:
+    """The alt's login code from before the check is traded after it: the sold character still gives nothing."""
+    harness.eve.corps[KIRA], harness.eve.corps[ALT] = 98000001, 98000002
+    token = harness.login(KIRA, "Kira")
+    link = harness.api("POST", "/api/account/characters", token).json()["link_code"]
+    token = harness.login(ALT, "Alt", link=link, token=token)
+    account_id = account(harness, token)
+    harness.eve.corps[ALT] = 1000044
+    code = harness.login_code(KIRA, "Kira")
+    assert harness.service.poll_affiliations()["flagged"] == [ALT]
+    token = harness.exchange(code).json()["token"]
+    harness.eve.corps[ALT] = 98000777                               # the buyer's
+    harness.service.poll_affiliations()
+    assert harness.api("GET", "/api/account", token).status_code == 200
+    assert not harness.service.corps.account_in_corp(account_id, 98000777)
+    harness.login(ALT, "Alt")
+    assert harness.service.corps.account_in_corp(account_id, 98000777)
+
+
+def test_a_huge_path_does_not_fill_the_log() -> None:
+    """The access line is cut."""
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("1.2.3.4:5", "GET", "/" + "x" * 60_000, "1.1", 404), None)
+    assert HideQuery().filter(record) and len(record.getMessage()) < 300
+
+
+def test_the_deploy_script_checks_the_very_tag_it_deploys() -> None:
+    """``verify-tag tags/v1`` would look at the tag ``v1``: the full name can't be read in two ways."""
+    script = (Path(__file__).parent.parent / "packaging" / "server" / "hb-deploy").read_text(encoding="utf-8")
+    assert 'verify-tag "refs/tags/$tag"' in script
 
 
 def test_invite_codes_are_long_and_cannot_be_tried_out(harness) -> None:

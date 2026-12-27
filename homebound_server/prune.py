@@ -1,6 +1,7 @@
 """Auto-prune on the server, emitted as normal delete ops (plan §3 "Auto-prune")."""
 from datetime import datetime, timedelta
 
+from homebound.http import parse_utc
 from homebound.sync.merge import MapState
 from homebound.sync.protocol import Op
 
@@ -9,10 +10,9 @@ SYSTEM_DAYS = 4
 
 
 def _older(text: str | None, limit: datetime) -> bool:
-    """Return whether an ISO time is before ``limit`` (a missing time counts as old)."""
-    if not text:
-        return True
-    return datetime.fromisoformat(text) < limit
+    """Return whether an ISO time is before ``limit`` (a missing or unreadable time counts as old)."""
+    moment = parse_utc(text)
+    return moment is None or moment < limit
 
 
 def prune_ops(state: MapState, home_id: int | None, now: datetime, hlc: str, client_id: str) -> list[Op]:

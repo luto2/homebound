@@ -273,6 +273,23 @@ def test_fetch_reports_fractions(tmp_path, monkeypatch) -> None:
     assert fractions == [None]
 
 
+def test_fetch_refuses_plain_http_and_endless_downloads(tmp_path, monkeypatch) -> None:
+    """A redirect must not lead away from HTTPS, and a download has a largest size; nothing is kept."""
+    class Redirected(FakeResponse):
+        """An answer that came from another address."""
+
+        url = "http://example.invalid/x"
+
+    monkeypatch.setattr(build_static.urllib.request, "urlopen", lambda request, timeout, context: Redirected(b"abc"))
+    with pytest.raises(OSError, match="without encryption"):
+        build_static.fetch("https://example.invalid/x", tmp_path / "a", True)
+    monkeypatch.setattr(build_static, "MAXIMUM_DOWNLOAD_BYTES", 5)
+    monkeypatch.setattr(build_static.urllib.request, "urlopen", lambda request, timeout, context: FakeResponse(b"abcdef"))
+    with pytest.raises(OSError, match="larger than expected"):
+        build_static.fetch("https://example.invalid/x", tmp_path / "a", True)
+    assert not (tmp_path / "a").exists()
+
+
 
 
 class FakeResponse(io.BytesIO):
@@ -328,6 +345,23 @@ def test_zkill_statics_parses_page(monkeypatch) -> None:
     assert build_static.zkill_statics(31000001) is None
     with pytest.raises(ValueError):
         build_static.zkill_statics(0)
+
+
+def test_zkill_statics_reads_little_and_only_over_https(monkeypatch) -> None:
+    """An answer from an address without encryption is ignored, and so is what comes after the largest size."""
+    page = b"<html>" + b" " * 50 + b"<div>Statics: (N110)</div> Alltime"
+
+    class Redirected(FakeResponse):
+        """An answer that came from another address."""
+
+        url = "http://example.invalid/"
+
+    monkeypatch.setattr(build_static.urllib.request, "urlopen", lambda request, timeout, context: Redirected(page))
+    assert build_static.zkill_statics(31000001) is None
+    monkeypatch.setattr(build_static.urllib.request, "urlopen", lambda request, timeout, context: FakeResponse(page))
+    assert build_static.zkill_statics(31000001) == ["N110"]
+    monkeypatch.setattr(build_static, "MAXIMUM_PAGE_BYTES", 50)
+    assert build_static.zkill_statics(31000001) is None
 
 
 def test_zkill_statics_gives_none_when_zkill_is_unreachable(monkeypatch, capsys) -> None:
@@ -621,10 +655,12 @@ def test_main_connects_the_guard_to_the_window_and_releases_it(fake_app, monkeyp
     import homebound.platform.instance as instance
     import homebound.settings
     monkeypatch.setattr(fake_app, "load", classmethod(lambda cls: FakeSettings("/logs")))
-    guards = []
+    guards, logs = [], []
+    monkeypatch.setattr("homebound.platform.log.set_up_log", logs.append)
     original = instance.acquire_single_instance
     monkeypatch.setattr(instance, "acquire_single_instance", lambda folder: guards.append(original(folder)) or guards[-1])
     assert entry_point.main() == 0
+    assert logs == [homebound.settings.DATA_DIR]
     window = FakeWindow.instances[0]
     guards[0].showRequested.emit()
     assert window.raised

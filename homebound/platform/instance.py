@@ -5,11 +5,13 @@ folder. A second start finds the lock taken, connects to tell the running one to
 by a process that is gone (crash, kill) is taken over: Qt treats a lock whose PID is dead as stale, whatever its age.
 """
 import hashlib
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+log = logging.getLogger(__name__)
 LOCK_FILE = "homebound.lock"
 SHOW_MESSAGE = b"show\n"
 CONNECT_MS = 1000       # how long a second start waits for the running one to answer
@@ -17,7 +19,7 @@ CONNECT_MS = 1000       # how long a second start waits for the running one to a
 
 def server_name(data_directory: Path) -> str:
     """Return the local socket name for a data folder (a hash of its resolved path, so any path length works)."""
-    digest = hashlib.sha1(str(Path(data_directory).resolve()).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha1(str(Path(data_directory).resolve()).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     return f"homebound-{digest}"
 
 
@@ -86,8 +88,7 @@ def acquire_single_instance(data_directory: Path) -> InstanceGuard | None:
     QLocalServer.removeServer(name)     # a socket file left by a crashed run (we hold the lock, so it is dead)
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-    if not server.listen(name):
-        lock.unlock()
-        return None
+    if not server.listen(name):     # another user holds the name: run anyway, a second start just can't raise the window
+        log.warning("can't listen for a second start: %s", server.errorString())
     return InstanceGuard(lock, server)
 

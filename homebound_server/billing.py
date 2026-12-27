@@ -11,11 +11,13 @@ from datetime import datetime, timedelta
 
 from .access import account_owners
 from .db import Database, iso, parse_iso, utc_now
+from .esi import is_npc_corp
 from .maps import MANAGE_ROLES, Maps
 
 TRIAL_DAYS = 3
 TRIAL_SEATS = 3
 GRACE_DAYS = 7
+MAX_PAID_DAYS = 36_500                    # a date further away than the calendar goes would stop the billing of everyone
 DELETE_DAYS = 60                       # "2 months after paid_until"
 STRIKE_DAYS = 365
 CODE_PATTERN = re.compile(r"\bHBC?-[A-Z0-9]{4}\b")
@@ -131,7 +133,11 @@ class Billing:
         The trial is free. When the money ran out between two settles, ``paid_until`` is the moment
         it ran out, not now, so the grace period starts at the right time.
         """
-        now = now or utc_now()
+        with self.db.transaction():              # a payment booked in between would be lost
+            self._settle(payer_id, now or utc_now())
+
+    def _settle(self, payer_id: int, now: datetime) -> None:
+        """Do the work of :meth:`settle`."""
         row = self.db.one("SELECT * FROM billing WHERE payer_id=?", (payer_id,))
         if row is None:
             return
@@ -149,10 +155,10 @@ class Billing:
                 # nothing left: paid_until stays the moment the money ran out (or the trial's end)
                 paid_until = row["paid_until"] or iso(start)
             else:
-                runs_out = start + timedelta(days=balance / daily)
+                runs_out = start + timedelta(days=min(balance / daily, MAX_PAID_DAYS))
                 if now > start:
                     balance = max(0.0, balance - daily * (now - start).total_seconds() / 86400)
-                paid_until = iso(runs_out if runs_out <= now else max(now, start) + timedelta(days=balance / daily))
+                paid_until = iso(runs_out if runs_out <= now else max(now, start) + timedelta(days=min(balance / daily, MAX_PAID_DAYS)))
         self.db.execute_quietly("UPDATE billing SET balance_isk=?, billed_until=?, paid_until=? WHERE payer_id=?",
                                 (balance, iso(max(now, parse_iso(row["billed_until"]) or now)), paid_until, payer_id))
 
@@ -260,7 +266,10 @@ class Billing:
 
     # ------------------------------------------------------------ lapse
     def paying_subject(self, payer_id: int) -> tuple[int | None, int | None]:
-        """Return ``(character, corp)`` that strikes go against: the last payer character, else the first linked one."""
+        """Return ``(character, corp)`` that strikes go against: the last payer character, else the first linked one.
+
+        The corp is None for an NPC corp: its members have nothing to do with each other.
+        """
         payer = self.db.required("SELECT kind, subject_id FROM payers WHERE id=?", (payer_id,))
         if payer["kind"] == "corp":
             return None, payer["subject_id"]
@@ -270,7 +279,7 @@ class Billing:
             char_id = self.db.value("SELECT char_id FROM characters WHERE account_id=? ORDER BY linked_at LIMIT 1",
                                     (payer["subject_id"],))
         corp_id = self.db.value("SELECT corp_id FROM characters WHERE char_id=?", (char_id,)) if char_id else None
-        return char_id, corp_id
+        return char_id, None if is_npc_corp(corp_id) else corp_id
 
     def has_active_strike(self, char_id: int | None, corp_id: int | None, now: datetime) -> bool:
         """Return whether the character or corp missed a payment within the last 12 months."""
@@ -297,40 +306,41 @@ class Billing:
             ``trial``, ``active``, ``warning``, ``read_only`` or ``deleted``.
         """
         now = now or utc_now()
-        self.settle(payer_id, now)
-        row = dict(self.db.required("SELECT * FROM billing WHERE payer_id=?", (payer_id,)))
-        old = row["state"]
-        paid_until, trial_until = parse_iso(row["paid_until"]), parse_iso(row["trial_until"])
-        if row["comp"] or not self.maps.maps_of_payer(payer_id) or self.total(payer_id)[0] == 0:
-            state = "active"                             # nothing to pay: comp, no maps, or only free maps
-            self.db.execute_quietly(
-                "UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
-        elif paid_until and paid_until > now:
-            state = "trial" if trial_until and trial_until > now and row["balance_isk"] <= 0 else "active"
-            self.db.execute_quietly(
-                "UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
-        else:
-            lapsed_at = parse_iso(row["lapsed_at"])
-            if lapsed_at is None:
-                lapsed_at = paid_until or now
-                char_id, corp_id = self.paying_subject(payer_id)
-                repeat = self.has_active_strike(char_id, corp_id, now)
-                payer = self.db.required("SELECT kind FROM payers WHERE id=?", (payer_id,))
-                if payer["kind"] == "corp":
-                    self._strike("corp", corp_id, now)
-                else:
-                    self._strike("char", char_id, now)
-                    self._strike("corp", corp_id, now)
-                self.db.execute("UPDATE billing SET lapsed_at=?, lapse_char=?, lapse_corp=?, lapse_repeat=? WHERE payer_id=?",
-                                (iso(lapsed_at), char_id, corp_id, int(repeat), payer_id))
-                row["lapse_repeat"] = int(repeat)
-            if now >= lapsed_at + timedelta(days=DELETE_DAYS):
-                state = "deleted"
-            elif not row["lapse_repeat"] and now < lapsed_at + timedelta(days=GRACE_DAYS):
-                state = "warning"
+        with self.db.transaction():             # a missed payment counts once, also when a job looks at the same moment
+            self.settle(payer_id, now)
+            row = dict(self.db.required("SELECT * FROM billing WHERE payer_id=?", (payer_id,)))
+            old = row["state"]
+            paid_until, trial_until = parse_iso(row["paid_until"]), parse_iso(row["trial_until"])
+            if row["comp"] or not self.maps.maps_of_payer(payer_id) or self.total(payer_id)[0] == 0:
+                state = "active"                             # nothing to pay: comp, no maps, or only free maps
+                self.db.execute_quietly(
+                    "UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
+            elif paid_until and paid_until > now:
+                state = "trial" if trial_until and trial_until > now and row["balance_isk"] <= 0 else "active"
+                self.db.execute_quietly(
+                    "UPDATE billing SET lapsed_at=NULL, lapse_repeat=0 WHERE payer_id=?", (payer_id,))
             else:
-                state = "read_only"
-        self.db.execute_quietly("UPDATE billing SET state=? WHERE payer_id=?", (state, payer_id))
+                lapsed_at = parse_iso(row["lapsed_at"])
+                if lapsed_at is None:
+                    lapsed_at = paid_until or now
+                    char_id, corp_id = self.paying_subject(payer_id)
+                    repeat = self.has_active_strike(char_id, corp_id, now)
+                    payer = self.db.required("SELECT kind FROM payers WHERE id=?", (payer_id,))
+                    if payer["kind"] == "corp":
+                        self._strike("corp", corp_id, now)
+                    else:
+                        self._strike("char", char_id, now)
+                        self._strike("corp", corp_id, now)
+                    self.db.execute("UPDATE billing SET lapsed_at=?, lapse_char=?, lapse_corp=?, lapse_repeat=? WHERE payer_id=?",
+                                    (iso(lapsed_at), char_id, corp_id, int(repeat), payer_id))
+                    row["lapse_repeat"] = int(repeat)
+                if now >= lapsed_at + timedelta(days=DELETE_DAYS):
+                    state = "deleted"
+                elif not row["lapse_repeat"] and now < lapsed_at + timedelta(days=GRACE_DAYS):
+                    state = "warning"
+                else:
+                    state = "read_only"
+            self.db.execute_quietly("UPDATE billing SET state=? WHERE payer_id=?", (state, payer_id))
         if state != old and self.events is not None:
             self.events.billing_state(payer_id, old, state)
         return state
@@ -343,8 +353,9 @@ class Billing:
         payer_id = self.db.value("SELECT payer_id FROM maps WHERE id=?", (map_id,))
         if payer_id is None:
             return {"state": "deleted", "read_only_reason": "This map no longer exists."}
-        state = self.evaluate(payer_id)
-        row = self.row(payer_id)
+        with self.db.transaction():             # a payment between the two would make them disagree
+            state = self.evaluate(payer_id)
+            row = self.row(payer_id)
         _, prices = self.total(payer_id)
         warning = reason = None
         lapsed_at = parse_iso(row["lapsed_at"])

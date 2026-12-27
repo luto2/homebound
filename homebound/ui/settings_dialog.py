@@ -25,7 +25,7 @@ from ..universe.db import SIZE_NAMES, SIZES, TRADE_HUBS
 from ..validation import require_integer, require_text, require_type
 from .dialogs import PromptDialog, RestoreBackupDialog
 from .state import AppState
-from .widgets import Html, RadioCard, caption, help_label
+from .widgets import Html, RadioCard, caption, help_label, plain_tooltip
 
 # the KWin script functions; Linux only, since they come with the D-Bus backend
 kwin = None if sys.platform == "win32" else importlib.import_module("homebound.platform.focus_linux")
@@ -705,10 +705,10 @@ class SettingsDialog(QDialog):
                                     f"{max(1, round(info.size / 1024))} KB"])
             item.setData(0, Qt.ItemDataRole.UserRole, str(info.path))
             if info.damaged:
-                item.setToolTip(2, f"This backup is damaged: {info.damaged}")
+                item.setToolTip(2, plain_tooltip(f"This backup is damaged: {info.damaged}"))
                 item.setForeground(2, QBrush(color("warning")))
             elif info.skipped:
-                item.setToolTip(2, "Left out because the map file was damaged: " + ", ".join(info.skipped))
+                item.setToolTip(2, plain_tooltip("Left out because the map file was damaged: " + ", ".join(info.skipped)))
             self.backup_list.addTopLevelItem(item)
         for column in (0, 1, 3):
             self.backup_list.resizeColumnToContents(column)

@@ -106,7 +106,7 @@ class SyncEngine:
             if replica is None:
                 return
             self.backfill(map_id, replica)      # goes out with the outbox once the server's state is in
-            last_seq = 0 if fresh else replica.last_seq
+            last_seq = 0 if fresh or replica.needs_snapshot else replica.last_seq
             newest = replica.newest_stamp()
         if newest:
             self.clock.observe(newest)
@@ -264,7 +264,7 @@ class SyncEngine:
     def _on_reject(self, message: dict) -> None:
         map_id, code = message["map"], message.get("code")
         if code in REVERT_CODES:
-            self._with_replica(map_id, lambda replica: replica.drop_batch(message["batch_id"]))
+            self._with_replica(map_id, lambda replica: replica.refuse_batch(message["batch_id"]))
             self.on_notice("warn" if code != "invalid" else "err", NOTICES[code])
             self.join(map_id, fresh=True)      # the snapshot puts the server's version back
         elif code in ("not_member", "map_deleted"):
