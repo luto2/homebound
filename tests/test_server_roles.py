@@ -40,7 +40,7 @@ TABLE: dict[tuple[str, str], tuple[set[str], dict | None]] = {
 # No session and no map to protect, or its own rules, tested where they are named.
 ELSEWHERE = {"/login", "/dev/sso", "/sso/callback", "/admin/link-wallet", "/api/login/exchange",   # test_server.py
              "/api/sessions/current/defer",                                                       # test_server.py
-             "/api/maps/{map_id}/corp", "/api/maps/{map_id}/corp-join",                           # test_server_corp.py
+             "/api/maps/{map_id}/corp", "/api/maps/{map_id}/corp-join",                           # test_who_may_use_a_corp_map
              "/api/invites/{code}/accept",                                                        # test_server.py
              "/api/health", "/api/static-data/wormhole-data.json"}                                # public
 
@@ -117,6 +117,35 @@ def test_only_those_who_may(method, route) -> None:
         assert "secret" not in response.text and world.invite not in response.text
         assert world.harness.service.db.all("SELECT account_id, role FROM members ORDER BY account_id") == before
         assert world.harness.service.maps.map(world.map_id) is not None
+
+
+def corp_world(switch: bool) -> World:
+    """Make the map a corp map: the owner is the CEO, the stranger and the removed member are in the corp."""
+    world = World()
+    service = world.harness.service
+    service.corps.remember_corp(98000001, {"name": "Hole Dwellers", "ceo_id": CHARACTERS["owner"]})
+    service.billing.credit(service.maps.payer_for_corp(98000001), 1e10)
+    for name in ("owner", "stranger", "removed"):
+        service.db.execute("UPDATE characters SET corp_id=98000001 WHERE char_id=?", (CHARACTERS[name],))
+    service.db.execute("UPDATE maps SET corp_join=?, payer_id=? WHERE id=?",
+                       (int(switch), service.maps.payer_for_corp(98000001), world.map_id))
+    return world
+
+
+@pytest.mark.parametrize(("route", "switch", "allowed"), [
+    ("corp", False, MANAGERS), ("corp-join", True, {"owner", "stranger", "removed"}), ("corp-join", False, set())])
+def test_who_may_use_a_corp_map(route, switch, allowed) -> None:
+    """Managers turn joining on; then the corp's characters may join, and nobody else."""
+    for name in USERS:
+        world = corp_world(switch)
+        service = world.harness.service
+        before = service.db.all("SELECT account_id, role FROM members ORDER BY account_id")
+        response = world.harness.api("POST", f"/api/maps/{world.map_id}/{route}", world.tokens[name], json={"corp_join": True})
+        assert (response.status_code == 200) == (name in allowed), (name, response.text)
+        if name not in allowed:
+            assert response.status_code in ((401,) if name in ("suspended", "nobody") else (400, 403)), (name, response.text)
+            assert service.db.all("SELECT account_id, role FROM members ORDER BY account_id") == before
+            assert bool(service.db.value("SELECT corp_join FROM maps WHERE id=?", (world.map_id,))) == switch
 
 
 def test_other_peoples_things_stay_theirs() -> None:

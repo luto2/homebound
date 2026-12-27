@@ -235,7 +235,8 @@ class Maps:
                 role = invite["role"]
             else:
                 role = min(current, invite["role"], key=ROLES.index)
-                self.db.execute("UPDATE members SET role=?, via_corp=0 WHERE map_id=? AND account_id=?",
+                # an owner's own invite gives nothing: who inherited a corp map is a viewer again under the next CEO
+                self.db.execute("UPDATE members SET role=?, via_corp = via_corp AND role='owner' WHERE map_id=? AND account_id=?",
                                 (role, invite["map_id"], account_id))
             self.db.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE code=?", (invite["code"],))
         self.on_change(invite["map_id"], [])

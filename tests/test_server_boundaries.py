@@ -339,6 +339,18 @@ def test_a_sold_character_never_opens_the_buyers_corp_map(steps, monkeypatch) ->
     assert harness.api("POST", f"/api/maps/{map_id}/corp-join", token).status_code == 403
 
 
+def test_who_inherits_a_corp_map_stays_a_viewer_with_an_own_invite_too() -> None:
+    """Accepting an invite they made themselves as the owner for a while gives no rank for later."""
+    harness = Harness()
+    map_id, ceo, viewer = corp_map(harness)
+    assert harness.api("POST", "/api/account/delete", ceo, json={"confirm": "DELETE"}).status_code == 200
+    code = invite(harness, map_id, viewer, "viewer")
+    assert harness.api("POST", f"/api/invites/{code}/accept", viewer).json()["role"] == "owner"
+    harness.login(91000001, "Ceo")
+    harness.service.poll_affiliations()
+    assert harness.service.maps.role(map_id, account(harness, viewer)) == "viewer"
+
+
 def test_a_manager_who_inherits_a_corp_map_stays_a_manager_under_the_next_ceo() -> None:
     """They joined by the switch, but the owner gave them the rank."""
     harness = Harness()
