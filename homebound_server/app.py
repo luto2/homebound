@@ -592,8 +592,13 @@ def create_app(service: Service) -> Starlette:
             map_id = query["map"]
             service.maps.require_role(map_id, current["account_id"], MANAGE_ROLES)
             payer_id = service.db.value("SELECT payer_id FROM maps WHERE id=?", (map_id,))
-            return service.billing.quote(payer_id, extra_seats={map_id: int(query.get("seats", 1))})
-        return service.billing.quote(payer_id, new_map_seats=int(query["new_map_seats"]) if query.get("new_map_seats")
+            quote = service.billing.quote(payer_id, extra_seats={map_id: seats_of(query.get("seats", "1"))})
+            if payer_id == service.maps.payer_for_account(current["account_id"]):
+                return quote
+            before = service.billing.quote(payer_id)["prices"]       # the payer's other maps are the payer's business
+            return {"before": before.get(map_id, 0), "after": quote["prices"].get(map_id, 0),
+                    "prices": {map_id: quote["prices"].get(map_id, 0)}}
+        return service.billing.quote(payer_id, new_map_seats=seats_of(query["new_map_seats"]) if query.get("new_map_seats")
                                      else None)
 
     async def wormhole_data(request: Request) -> Response:
