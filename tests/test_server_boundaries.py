@@ -286,3 +286,35 @@ def test_a_login_state_works_once_when_it_comes_twice_at_once(monkeypatch) -> No
     take()
     other.join(5)
     assert sorted(results) == ["refused", "taken"]
+
+
+@pytest.mark.parametrize("steps", [
+    ("npc", "poll", "login", "home", "poll", "login", "npc", "poll", "sold", "buyer", "poll"),
+    ("npc", "poll", "login", "sold", "poll", "buyer", "poll"),
+    ("npc", "login", "poll", "sold", "poll", "buyer", "poll"),
+], ids=["an earlier visit", "a login just before the sale", "a login before the poll"])
+def test_a_sold_character_never_opens_the_buyers_corp_map(steps, monkeypatch) -> None:
+    """The seller keeps the account and a second character; the buyer never signs in to Homebound."""
+    monkeypatch.setattr(app_module, "LOGINS_PER_MINUTE", 100)
+    harness = Harness()
+    home, buyers, sold, main, ceo = 98000001, 98000002, 91000001, 91000003, 91000009
+    harness.eve.corps |= {sold: home, main: home, ceo: buyers}
+    harness.eve.corp_info[buyers] = {"name": "Buyers", "ceo_id": ceo}
+    token = harness.login(main, "Main")
+    code = harness.api("POST", "/api/account/characters", token).json()["link_code"]
+    harness.login(sold, "Sold", link=code, token=token)
+    owner = harness.login(ceo, "Ceo")
+    harness.service.billing.credit(harness.service.maps.payer_for_corp(buyers), 1e10)
+    map_id = harness.make_map(owner, name="Corp", corp=True, char_id=ceo)
+    assert harness.api("POST", f"/api/maps/{map_id}/corp", owner, json={"corp_join": True}).status_code == 200
+    for step in steps:
+        if step == "poll":
+            harness.service.poll_affiliations()
+        elif step == "login":
+            harness.login(sold, "Sold")
+        elif step == "sold":
+            harness.eve.owner_hashes[sold] = "buyer"
+        else:
+            harness.eve.corps[sold] = {"npc": 1000044, "home": home, "buyer": buyers}[step]
+    token = harness.login(main, "Main")
+    assert harness.api("POST", f"/api/maps/{map_id}/corp-join", token).status_code == 403

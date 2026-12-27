@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS characters (
     corp_id         INTEGER,
     corp_checked_at TEXT,
     owner_hash      TEXT,
-    transfer_flag   INTEGER NOT NULL DEFAULT 0,      -- in an NPC corp: next login must re-verify (§6)
+    transfer_flag   INTEGER NOT NULL DEFAULT 0,      -- no longer used: see transfer_checks
     linked_at       TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (

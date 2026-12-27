@@ -16,6 +16,7 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 - The Linux AppImage is about a third smaller.
 - Signing in opens a page on your own computer first, and only the browser that opened it can finish the sign-in. If something else opens it too, Homebound asks you to start again.
 - Removing a member, or giving them a lower role, also ends the open invites they could know. Managers no longer see invites that make managers.
+- A character that enters or leaves an NPC corp has to sign in again, because characters are sold there. Without that, the seller of a character could still open the corp map of its buyer.
 - A cloud map holds at most 16 MB. When it is full you can still delete things and shorten notes.
 - Restoring settings from a backup keeps your sync server and the folder for backup copies.
 - Homebound writes warnings and crashes to `homebound.log` in its data folder, which helps when you report a problem.

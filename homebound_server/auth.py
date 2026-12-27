@@ -167,12 +167,9 @@ class Auth:
                 if link_account:
                     self._require_linkable(character, link_account)
                 account_id = row["account_id"]
-                # verified now; the flag only stays while the character is still in an NPC corp
-                still_flagged = int(bool(row["transfer_flag"]) and is_npc_corp(corp_id))
                 self.db.execute("UPDATE characters SET name=?, owner_hash=?, corp_id=coalesce(?, corp_id), "
-                                "corp_checked_at=?, transfer_flag=? WHERE char_id=?",
-                                (character.name, character.owner_hash, corp_id, now, still_flagged,
-                                 character.char_id))
+                                "corp_checked_at=? WHERE char_id=?",
+                                (character.name, character.owner_hash, corp_id, now, character.char_id))
                 self.db.execute("UPDATE sessions SET relogin_due=0 WHERE account_id=?", (account_id,))
                 self.db.execute("DELETE FROM transfer_checks WHERE char_id=?", (character.char_id,))
                 # the account's other characters that may be sold prove nothing by this login: they stay
@@ -393,7 +390,10 @@ class Auth:
         self.remove_character(char_id)
 
     def flag_transfers(self, corps: dict[int, int]) -> list[int]:
-        """Record corp lookups; a character that dropped into an NPC corp must log in again (§6).
+        """Record corp lookups; a character that entered or left an NPC corp must log in again (§6).
+
+        Characters are sold while they are in an NPC corp. A login there proves nothing about a sale after it,
+        so leaving needs one too, unless the player has logged in since.
 
         Args:
             corps: char_id -> corp_id from the affiliation poll.
@@ -403,14 +403,13 @@ class Auth:
         """
         flagged, now = [], iso(utc_now())
         for char_id, corp_id in corps.items():
-            row = self.db.one("SELECT account_id, corp_id, transfer_flag FROM characters WHERE char_id=?", (char_id,))
+            row = self.db.one("SELECT account_id, corp_id FROM characters WHERE char_id=?", (char_id,))
             if not row:
                 continue
-            if is_npc_corp(corp_id) and not is_npc_corp(row["corp_id"]) and not row["transfer_flag"]:
-                self.db.execute("UPDATE characters SET transfer_flag=1 WHERE char_id=?", (char_id,))
-                self.db.execute("UPDATE sessions SET relogin_due=1 WHERE account_id=? AND revoked_at IS NULL",
-                                (row["account_id"],))
-                self.db.execute("INSERT OR IGNORE INTO transfer_checks (char_id) VALUES (?)", (char_id,))
-                flagged.append(char_id)
+            if row["corp_id"] is not None and is_npc_corp(corp_id) != is_npc_corp(row["corp_id"]):
+                if self.db.execute("INSERT OR IGNORE INTO transfer_checks (char_id) VALUES (?)", (char_id,)).rowcount:
+                    self.db.execute("UPDATE sessions SET relogin_due=1 WHERE account_id=? AND revoked_at IS NULL",
+                                    (row["account_id"],))
+                    flagged.append(char_id)
             self.db.execute("UPDATE characters SET corp_id=?, corp_checked_at=? WHERE char_id=?", (corp_id, now, char_id))
         return flagged

@@ -447,6 +447,7 @@ def test_a_corp_map_lets_its_alliance_on_through_the_access_list(harness) -> Non
     assert harness.api("POST", f"/api/maps/{map_id}/corp-join", third).status_code == 403
     harness.eve.corps[91000006] = 98000002
     harness.service.poll_affiliations()
+    third = harness.login(91000006, "Nobody")        # it left an NPC corp, so it has to log in again
     assert harness.api("POST", f"/api/maps/{map_id}/corp-join", third).json()["role"] == "viewer"
 
 
