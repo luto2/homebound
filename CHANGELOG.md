@@ -8,6 +8,8 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ## Unreleased
 
+## 1.1.0 (2026-12-27)
+
 ### Changed
 
 - Homebound is much faster on big maps. On a map with 500 systems, a jump shows up on another member's map in about 20 ms instead of 3 to 4 seconds, and your own map no longer freezes for a moment after each jump.
