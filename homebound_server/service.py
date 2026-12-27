@@ -64,6 +64,7 @@ class Service:
         self.hub = Hub(self.db, self.maps, system_exists=lambda system_id: self.universe.by_id(system_id) is not None,
                        status_of=self.billing.status, character_names=self.character_names)
         self.hub.home_resolver = self._home_id
+        self.hub.session_problem = self.auth.session_problem
         self.auth.on_revoked = self.close_ended_sessions
         self.mailer = Mailer(self.db, self.events)
         self.http_get = httpx.get
@@ -103,7 +104,7 @@ class Service:
     # ------------------------------------------------------------ login
     def finish_sso(self, state: str, code: str) -> tuple[int | None, str, str]:
         """Handle the SSO callback; returns ``(port, client_state, one-time code)``."""
-        self.auth.require_pending(state)         # before EVE is asked: a made-up callback costs nothing
+        pending = self.auth.take_pending(state)     # before EVE is asked: one login start is worth one question
         character = self.eve.login(code)
         try:
             corp_id, alliance_id = self.eve.affiliations([character.char_id]).get(character.char_id, (None, None))
@@ -112,14 +113,15 @@ class Service:
             corp_id = None
         if corp_id:
             self.corps.remember_alliances({corp_id: alliance_id})
-        result = self.auth.finish_login(state, character, corp_id)
+        result = self.auth.finish_taken(pending, character, corp_id)
         if corp_id:
             self._refresh_corp(corp_id)
         return result
 
-    def exchange_code(self, code: str, state: str, device: str, account_id: int | None) -> str:
+    def exchange_code(self, code: str, state: str, device: str, account_id: int | None, app_token: str | None = None,
+                      verifier: str | None = None) -> str:
         """Trade a one-time code for a session token; a linked alt that is a CEO takes over its corp's maps."""
-        token = self.auth.exchange_code(code, state, device, account_id)
+        token = self.auth.exchange_code(code, state, device, account_id, app_token, verifier)
         if account_id is not None:
             for corp_id in {character["corp_id"] for character in self.auth.characters(account_id)} - {None}:
                 self.corps.apply_ceo(corp_id)

@@ -356,6 +356,8 @@ def create_app(service: Service) -> Starlette:
 
     # ------------------------------------------------------------ login (browser side)
     async def login(request: Request) -> Response:
+        if request.method != "GET":              # a link preview must not use up the link
+            return Response(status_code=405)
         if limited(request):
             return page("Too many logins", "<p>Please wait a minute and try again.</p>", 429)
         query = request.query_params
@@ -365,6 +367,7 @@ def create_app(service: Service) -> Starlette:
             port = int(query["port"]) if query.get("port") else None
             state = service.auth.start_login(port, query.get("state", ""), query.get("link"))
         except (AuthError, ValueError) as problem:
+            note("sign_in_refused", request, code=getattr(problem, "code", "invalid"))
             return page("Can't sign in", f"<p>{html.escape(str(problem))}</p>", 400)
         return RedirectResponse(service.eve.authorize_url(state), 302)
 
@@ -380,6 +383,8 @@ def create_app(service: Service) -> Starlette:
 <p><label>Name <input name="name" value="Dev Pilot"></label></p><button>Sign in</button></form>""")
 
     async def link_wallet(request: Request) -> Response:
+        if request.method != "GET":
+            return Response(status_code=405)
         if limited(request):
             return page("Too many logins", "<p>Please wait a minute and try again.</p>", 429)
         try:
@@ -403,6 +408,8 @@ def create_app(service: Service) -> Starlette:
                                                   "The server reads its wallet and mail and sends payment receipts.</p>")
 
     async def sso_callback(request: Request) -> Response:
+        if request.method != "GET":
+            return Response(status_code=405)
         query = request.query_params
         if service.is_receiver_state(query.get("state", "")):
             return await receiver_callback(request)
@@ -410,9 +417,11 @@ def create_app(service: Service) -> Starlette:
             port, client_state, code = await asyncio.to_thread(service.finish_sso, query.get("state", ""),
                                                                query.get("code", ""))
         except AuthError as problem:
+            note("sign_in_refused", request, code=problem.code)
             return page("Can't sign in", f"<p>{html.escape(str(problem))}</p>", 400)
         except Exception as problem:   # noqa: BLE001 - EVE SSO answered badly
             log.warning("SSO callback failed: %s", problem)
+            note("sign_in_refused", request, code="sso_failed")
             return page("Can't sign in", "<p>EVE's login didn't answer as expected. Please try again.</p>", 502)
         if port is None:
             return page("Signed in", f"<p>Paste this code into Homebound:</p><p><code>{html.escape(code)}</code></p>"
@@ -427,15 +436,20 @@ def create_app(service: Service) -> Starlette:
             body = await read_body(request)
             try:
                 account_id = session(request)["account_id"]      # linking an alt: the app is signed in already
+                app_token = bearer_token(request)
             except AuthError:
-                account_id = None
-            token = service.exchange_code(str(body.get("code", "")), str(body.get("state", "")),
-                                          str(body.get("device", "")), account_id)
+                account_id = app_token = None
+            token = service.exchange_code(given(body, "code", ""), given(body, "state", ""), given(body, "device", ""),
+                                          account_id, app_token, given(body, "verifier", ""))
+            note("signed_in", request, service.auth.session(token)["account_id"], linked=account_id is not None)
         except AuthError as problem:
+            note("sign_in_refused", request, code=problem.code)
             return error(problem.code, str(problem), 403 if problem.code == "forbidden" else 401)
         except BodyTooLarge:
+            note("sign_in_refused", request, code="too_large")
             return error("too_large", status=413)
-        except ValueError:
+        except (ValueError, TypeError):
+            note("sign_in_refused", request, code="invalid")
             return error("invalid")
         return JSONResponse({"token": token})
 

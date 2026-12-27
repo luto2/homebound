@@ -1,8 +1,11 @@
 """Accounts, characters, sessions and the SSO login round trip (plan §6)."""
 import hashlib
+import hmac
 import secrets
 from collections.abc import Callable
 from datetime import timedelta
+
+from homebound.sync.protocol import PROOF_PREFIX, proof_state
 
 from .db import Database, iso, stored_time, utc_now
 from .esi import SsoCharacter, is_npc_corp
@@ -10,8 +13,8 @@ from .esi import SsoCharacter, is_npc_corp
 SESSION_DAYS = 90
 DEFER_HOURS = 36
 LOGIN_CODE_SECONDS = 60
-PENDING_LOGIN_MINUTES = 15
-LINK_CODE_MINUTES = 15
+PENDING_LOGIN_MINUTES = 10
+LINK_CODE_MINUTES = 10
 
 
 class AuthError(Exception):
@@ -84,7 +87,22 @@ class Auth:
             raise AuthError("invalid", "This login has expired. Please start again from the app.")
         return dict(pending)
 
+    def take_pending(self, state: str) -> dict:
+        """Return the login that is waiting for this SSO state, and end the wait: a state works once.
+
+        Raises:
+            AuthError: ``invalid`` if the state is unknown or old.
+        """
+        with self.db.transaction():
+            pending = self.require_pending(state)
+            self.db.execute("DELETE FROM pending_logins WHERE state=?", (state,))
+        return pending
+
     def finish_login(self, state: str, character: SsoCharacter, corp_id: int | None) -> tuple[int | None, str, str]:
+        """Do :meth:`take_pending` and :meth:`finish_taken`."""
+        return self.finish_taken(self.take_pending(state), character, corp_id)
+
+    def finish_taken(self, pending: dict, character: SsoCharacter, corp_id: int | None) -> tuple[int | None, str, str]:
         """Handle the SSO callback: find or create the account and hand out a one-time code.
 
         An alt isn't linked here: whoever follows a link URL would otherwise put their character on the
@@ -92,7 +110,7 @@ class Auth:
         linking claims the code with its own session.
 
         Args:
-            state: The state EVE sent back.
+            pending: The login that was waiting for the state EVE sent back.
             character: Who logged in.
             corp_id: The character's corporation now (from the affiliation lookup), if known.
 
@@ -100,11 +118,9 @@ class Auth:
             ``(port, client_state, one-time code)``; port None means: show the code.
 
         Raises:
-            AuthError: ``invalid`` if the state is unknown or old, ``forbidden`` if the
+            AuthError: ``forbidden`` if the
                 character belongs to another account (linking), or the account is suspended.
         """
-        pending = self.require_pending(state)
-        self.db.execute("DELETE FROM pending_logins WHERE state=?", (state,))
         code, expires = new_secret(24), iso(utc_now() + timedelta(seconds=LOGIN_CODE_SECONDS))
         if pending["link_account"]:
             self._require_linkable(character, pending["link_account"])
@@ -197,12 +213,13 @@ class Auth:
         self.db.execute("DELETE FROM pending_links WHERE code_hash=? OR expires_at < ?", (token_hash(code), iso(utc_now())))
         if not row:
             return None
-        if stored_time(row["expires_at"]) < utc_now() or row["state"] != state or row["account_id"] != account_id:
+        if stored_time(row["expires_at"]) < utc_now() or not hmac.compare_digest(row["state"].encode(), state.encode()) or row["account_id"] != account_id:
             raise AuthError("unauthorized", "The login code is invalid or has expired.")
         return self.attach_character(SsoCharacter(row["char_id"], row["name"], row["owner_hash"]), row["corp_id"],
                                      row["account_id"])
 
-    def exchange_code(self, code: str, state: str, device: str, account_id: int | None = None) -> str:
+    def exchange_code(self, code: str, state: str, device: str, account_id: int | None = None, token: str | None = None,
+                      verifier: str | None = None) -> str:
         """Trade a one-time login code for a session token (the code works once, for 60 s).
 
         Args:
@@ -210,24 +227,33 @@ class Auth:
             state: The app's own state, as it gave it to :meth:`start_login`.
             device: The device's name, for the session list.
             account_id: The account of the session the app has already; needed to link an alt.
+            token: That session's token. After linking, the new session has the same re-login due as this one.
+            verifier: The secret behind a state that starts with ``PROOF_PREFIX``.
 
         Raises:
             AuthError: ``unauthorized`` for an unknown, used, expired or mismatched code.
         """
+        if state.startswith(PROOF_PREFIX) and not hmac.compare_digest(state.encode(), proof_state(verifier or "").encode()):
+            raise AuthError("unauthorized", "The login code is invalid or has expired.")
         linked = self._claim_link(code or "", state, account_id)
         if linked is not None:
-            return self.create_session(linked, device)
+            new = self.create_session(linked, device)
+            if token:      # the alt proves nothing about a character that may be sold: what was due stays due
+                self.db.execute("UPDATE sessions SET (relogin_due, deferred_at) = (SELECT relogin_due, deferred_at "
+                                "FROM sessions WHERE token_hash=?) WHERE token_hash=?", (token_hash(token), token_hash(new)))
+            return new
         with self.db.transaction():
             row = self.db.one("SELECT * FROM login_codes WHERE code_hash=?", (token_hash(code or ""),))
             self.db.execute("DELETE FROM login_codes WHERE code_hash=? OR expires_at < ?",
                             (token_hash(code or ""), iso(utc_now())))
-            if not row or stored_time(row["expires_at"]) < utc_now() or row["state"] != state:
+            if not row or stored_time(row["expires_at"]) < utc_now() or not hmac.compare_digest(row["state"].encode(), state.encode()):
                 raise AuthError("unauthorized", "The login code is invalid or has expired.")
             return self.create_session(row["account_id"], device)
 
     def create_link_code(self, account_id: int) -> str:
         """Return a short-lived code that starts "add a character" for this account."""
         code = new_secret(16)
+        self.db.execute("DELETE FROM link_codes WHERE account_id=? OR expires_at < ?", (account_id, iso(utc_now())))
         self.db.execute("INSERT INTO link_codes (code_hash, account_id, expires_at) VALUES (?,?,?)",
                         (token_hash(code), account_id, iso(utc_now() + timedelta(minutes=LINK_CODE_MINUTES))))
         return code

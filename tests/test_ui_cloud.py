@@ -5,13 +5,14 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLineEdit
 
 from conftest import HOME, pick_system
 from homebound.sync.api import ApiError
-from homebound.sync.protocol import PROTOCOL
+from homebound.sync.protocol import PROTOCOL, proof_state
 from homebound.sync.token import TokenStore
-from homebound.ui.cloud import CloudMenu, InviteDialog, isk
+from homebound.ui import cloud as cloud_module
+from homebound.ui.cloud import CloudMenu, InviteDialog, SignInDialog, isk
 from homebound.ui.sync_manager import SyncManager
 from server_helpers import Harness
 from ui_helpers import make_state
@@ -69,16 +70,17 @@ def spin(condition, seconds: float = 5.0) -> bool:
     return condition()
 
 
-def sign_in(harness: Harness, sync: SyncManager, char_id: int, name: str) -> None:
-    """Run the browser half of the login against the harness, then finish it in the app."""
-    url = urlparse(sync.begin_login(5000, "app-state"))
+def sign_in(harness: Harness, sync: SyncManager, char_id: int, name: str, verifier: str = "secret") -> None:
+    """Run the browser half of the login against the harness, then finish it in the app with a secret behind the state."""
+    app_state = proof_state("secret")
+    url = urlparse(sync.begin_login(5000, app_state))
     to_eve = harness.client.get(url.path + "?" + url.query, follow_redirects=False)
     state = parse_qs(urlparse(to_eve.headers["location"]).query)["state"][0]
     back = harness.client.get("/dev/sso", params={"state": state, "char_id": char_id, "name": name},
                               follow_redirects=False)
     to_app = harness.client.get(back.headers["location"], follow_redirects=False)
     code = parse_qs(urlparse(to_app.headers["location"]).query)["code"][0]
-    sync.finish_login(code, "app-state")
+    sync.finish_login(code, app_state, verifier)
 
 
 def make_sync(state, harness: Harness, tmp_path, name: str) -> SyncManager:
@@ -114,6 +116,19 @@ def cloud(monkeypatch, tmp_path, qt_application):
     bob.stop()
     kira_state.store.close()
     bob_state.store.close()
+
+
+def test_a_sign_in_needs_the_secret_of_the_app_that_began_it(monkeypatch, tmp_path, qt_application) -> None:
+    """All the way through the app and the server; ``cloud`` shows the same with the right one."""
+    harness = Harness()
+    state = make_state(monkeypatch, tmp_path)
+    sync = make_sync(state, harness, tmp_path, "kira")
+    for wrong in ("", "guess"):
+        with pytest.raises(ApiError) as refused:
+            sign_in(harness, sync, 91000001, "Kira", verifier=wrong)
+        assert refused.value.code == "unauthorized" and sync.api.token is None
+    sync.stop()
+    state.store.close()
 
 
 def test_making_a_cloud_map_goes_live(cloud) -> None:
@@ -407,3 +422,35 @@ def test_new_cloud_maps_have_nothing_to_backfill(cloud) -> None:
     bob.state.switch_map(local)
     bob.state.switch_map(name)                               # the app upgraded the file on the way in
     assert spin(lambda: kira.state.store.system(HOME.id).label == "Mine")
+
+
+def test_the_sign_in_dialog_keeps_its_proof_and_opens_only_its_own_page(qt_application, monkeypatch) -> None:
+    """The browser is started with an address of this computer; the link to copy shows a code instead."""
+    class Sync:
+        """Records what the dialog asks for."""
+
+        finished: list = []
+
+        def begin_login(self, port, state, link=None) -> str:
+            return f"https://sync.example/login?port={port}&state={state}"
+
+        def finish_login(self, *arguments) -> None:
+            self.finished.append(arguments)
+
+    opened: list[str] = []
+    monkeypatch.setattr(cloud_module.webbrowser, "open", opened.append)
+    dialog = SignInDialog(None, Sync())
+    try:
+        assert opened == [f"http://127.0.0.1:{dialog.listener.port}/start"]
+        assert dialog.listener.target == f"https://sync.example/login?port={dialog.listener.port}&state={dialog.listener.state}"
+        links = [field.text() for field in dialog.findChildren(QLineEdit) if field.isReadOnly()]
+        assert links == [f"https://sync.example/login?port=None&state={dialog.listener.state}"]
+        dialog.bridge.taken.emit()
+        assert "opened twice" in dialog.error.text()
+        dialog.code_field.setText(" the-code ")
+        dialog._finish(dialog.code_field.text().strip())
+        assert Sync.finished == [("the-code", dialog.listener.state, dialog.listener.verifier)]
+        assert dialog.result() == SignInDialog.DialogCode.Accepted
+    finally:
+        dialog.done(0)
+        dialog.deleteLater()

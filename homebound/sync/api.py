@@ -1,12 +1,16 @@
 """The client's HTTPS calls to the sync server (protocol §10). The client makes no ESI calls."""
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from ..http import ssl_context, user_agent
 
 if TYPE_CHECKING:
     import httpx
+
+
+PLAIN_PATH = re.compile(r"(/[A-Za-z0-9_-]+)+")
 
 
 class ApiError(Exception):
@@ -37,8 +41,11 @@ class SyncApi:
         """Make a request and return its JSON.
 
         Raises:
-            ApiError: For an error answer or no answer (``offline``).
+            ApiError: For an error answer or no answer (``offline``), and ``invalid`` for a path with anything but
+                plain names in it: a pasted code or an ID must not lead to another endpoint.
         """
+        if not PLAIN_PATH.fullmatch(path):
+            raise ApiError("invalid", "That isn't a valid code.")
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         import httpx
         try:
@@ -61,10 +68,10 @@ class SyncApi:
         query = httpx.QueryParams({"state": state} | ({"port": str(port)} if port else {}) | ({"link": link} if link else {}))
         return f"{self.server}/login?{query}"
 
-    def exchange(self, code: str, state: str, device: str) -> str:
-        """Trade a one-time login code for a session token (and keep it)."""
-        self.token = self.call("POST", "/api/login/exchange", json={"code": code, "state": state,
-                                                                    "device": device})["token"]
+    def exchange(self, code: str, state: str, device: str, verifier: str = "") -> str:
+        """Trade a one-time login code for a session token (and keep it); ``verifier`` is the secret behind the state."""
+        self.token = self.call("POST", "/api/login/exchange", json={"code": code, "state": state, "device": device,
+                                                                    "verifier": verifier})["token"]
         return self.token
 
     def logout(self) -> None:

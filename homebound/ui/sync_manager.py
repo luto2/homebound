@@ -279,13 +279,13 @@ class SyncManager(QObject):
         """Return the browser URL for a login (or adding an alt with ``link``)."""
         return self.api.login_url(port, state, link)
 
-    def finish_login(self, code: str, state: str) -> None:
+    def finish_login(self, code: str, state: str, verifier: str = "") -> None:
         """Trade the code from the browser for a session and connect.
 
         Raises:
             ApiError: If the server refuses the code.
         """
-        token = self.api.exchange(code, state, f"Homebound on {platform.node() or platform.system()}")
+        token = self.api.exchange(code, state, f"Homebound on {platform.node() or platform.system()}", verifier)
         self.tokens.save(self.server, token)
         self.sessionChanged.emit()
         self.start()
