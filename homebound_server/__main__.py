@@ -23,7 +23,7 @@ class HideQuery(logging.Filter):
         """Change the record; it is always logged. The path is the third of uvicorn's five arguments."""
         if isinstance(record.args, tuple) and len(record.args) == 5:
             client, method, path, *rest = record.args
-            record.args = (client, method, INVITE_IN_PATH.sub(r"\1…", str(path).split("?", 1)[0]), *rest)
+            record.args = (client, method, INVITE_IN_PATH.sub(r"\1…", str(path).split("?", 1)[0])[:200], *rest)
         return True
 
 

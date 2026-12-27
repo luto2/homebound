@@ -294,6 +294,15 @@ def test_a_session_can_change_only_so_much_a_minute(monkeypatch) -> None:
     assert harness.api("GET", "/api/account", kira).status_code == 401
 
 
+def test_a_session_can_read_only_so_much_a_minute(monkeypatch) -> None:
+    """Changes have their own share."""
+    monkeypatch.setattr(app_module, "READS_PER_MINUTE", 3)
+    harness = Harness()
+    kira = harness.login(91000001, "Kira")
+    assert [harness.api("GET", "/api/account", kira).status_code for _ in range(4)] == [200, 200, 200, 429]
+    assert harness.api("POST", "/api/invites/INV-NOTHING/accept", kira).status_code != 429
+
+
 def test_an_unexpected_error_says_nothing_and_has_the_headers(monkeypatch) -> None:
     """The details are in the server's log."""
     from starlette.testclient import TestClient

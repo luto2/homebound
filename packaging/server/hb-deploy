@@ -98,6 +98,9 @@ if [ -z "$tag" ]; then
     echo "GitHub not reachable or no published release; trying again next run"
     exit 0
 fi
+case "$tag" in
+    *[!A-Za-z0-9.-]*|[!A-Za-z0-9]*) problem "Homebound deploy: the release has a tag with an unusual name. Nothing deployed." ;;
+esac
 # An annotated tag's ^{} line is its commit; a lightweight tag has only the plain line.
 remote=$(git -C "$REPO" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" 2>/dev/null |
     sort -k2 | tail -n 1 | cut -f1)
@@ -131,7 +134,7 @@ fi
 if ! git -C "$REPO" merge-base --is-ancestor "$remote" "refs/remotes/origin/$BRANCH"; then
     problem "Homebound deploy: release $tag ($(short "$remote")) isn't on $BRANCH at origin. Nothing deployed."
 fi
-if [ -n "$SIGNERS" ] && ! git -C "$REPO" -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-tag "$tag" 2>/dev/null; then
+if [ -n "$SIGNERS" ] && ! git -C "$REPO" -c "gpg.ssh.allowedSignersFile=$SIGNERS" verify-tag "refs/tags/$tag" 2>/dev/null; then
     problem "Homebound deploy: the tag $tag ($(short "$remote")) has no signature of an allowed signer. Nothing deployed."
 fi
 # Only a release that bumps the server's VERSION deploys; a client-only release leaves the server alone.

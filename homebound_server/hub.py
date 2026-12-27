@@ -381,8 +381,8 @@ class Hub:
         for map_id in list(connection.maps):
             self.leave(connection, map_id)
         now = time.monotonic()
-        for entries in self.presence.values():
-            for entry in entries.values():
+        for entries in list(self.presence.values()):
+            for entry in list(entries.values()):
                 if entry.connection_id == connection.id and entry.gone_since is None:
                     entry.gone_since = now
 
@@ -748,7 +748,9 @@ class Hub:
                 and previous.system_id == system_id and previous.state == state:
             return   # the same again within a second
         if system_id is None:                       # never limited: a character that stops sharing must disappear
-            if entries.pop(char_id, None) is not None:
+            with self.db.lock:                      # jobs on other threads go through the entries
+                gone = entries.pop(char_id, None)
+            if gone is not None:
                 self._broadcast_presence(map_id, {"char_id": char_id, "name": names[char_id], "system_id": None,
                                                   "at": iso(utc_now()), "afk": False, "state": None})
             return
@@ -759,7 +761,8 @@ class Hub:
             return
         entry = Presence(char_id, names[char_id], system_id, time.monotonic(), iso(utc_now()), connection.id,
                          connection.account_id, state=state)
-        entries[char_id] = entry
+        with self.db.lock:
+            entries[char_id] = entry
         self._broadcast_presence(map_id, self._presence_json(entry))
 
     def _presence_json(self, entry: Presence, now: float | None = None) -> dict:
@@ -770,7 +773,8 @@ class Hub:
 
     def presence_entries(self, map_id: str) -> list[dict]:
         """Return everyone shown on a map now."""
-        return [self._presence_json(entry) for entry in self.presence.get(map_id, {}).values()]
+        with self.db.lock:
+            return [self._presence_json(entry) for entry in self.presence.get(map_id, {}).values()]
 
     def _broadcast_presence(self, map_id: str, entry: dict) -> None:
         """Send one presence change to every socket on a map (all roles see presence)."""
@@ -787,10 +791,11 @@ class Hub:
             self.forget_unused_states()         # maps also grow after they were loaded
         now = time.monotonic() if now is None else now
         dropped = 0
-        for map_id, entries in self.presence.items():
+        for map_id, entries in list(self.presence.items()):
             for char_id, entry in list(entries.items()):
                 if entry.gone_since is not None and now - entry.gone_since > PRESENCE_GONE_SECONDS:
-                    del entries[char_id]
+                    if entries.pop(char_id, None) is None:
+                        continue
                     dropped += 1
                     self._broadcast_presence(map_id, {"char_id": char_id, "name": entry.name, "system_id": None,
                                                       "at": iso(utc_now()), "afk": False, "state": None})
@@ -801,9 +806,12 @@ class Hub:
 
     def drop_presence_of(self, account_id: int, map_id: str) -> None:
         """Remove a removed member's characters from a map's presence, also one unlinked since it was reported."""
-        entries = self.presence.get(map_id, {})
-        for entry in [entry for entry in entries.values() if entry.account_id == account_id]:
-            del entries[entry.char_id]
+        with self.db.lock:
+            entries = self.presence.get(map_id, {})
+            gone = [entry for entry in entries.values() if entry.account_id == account_id]
+            for entry in gone:
+                del entries[entry.char_id]
+        for entry in gone:
             self._broadcast_presence(map_id, {"char_id": entry.char_id, "name": entry.name, "system_id": None,
                                               "at": iso(utc_now()), "afk": False, "state": None})
 

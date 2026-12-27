@@ -204,7 +204,8 @@ def test_broken_requests_and_messages_are_logged(caplog) -> None:
     link = Socket(harness, kira, "a" * 8)
 
     def codes() -> list[str]:
-        found = [json.loads(record.getMessage())["code"] for record in caplog.records if record.name == "homebound.security"]
+        found = [event["code"] for record in caplog.records if record.name == "homebound.security"
+                 and "code" in (event := json.loads(record.getMessage()))]
         caplog.clear()
         return found
     codes()
@@ -232,7 +233,7 @@ def test_leaving_for_good_is_logged(caplog) -> None:
     kira = harness.login(91000001, "Kira")
     assert harness.api("POST", "/api/account/delete", kira, json={"confirm": "DELETE"}).status_code == 200
     events = [json.loads(record.getMessage())["event"] for record in caplog.records if record.name == "homebound.security"]
-    assert events == ["character_removed", "allowed", "signed_in", "account_deleted", "allowed"]
+    assert events == ["character_removed", "allowed", "signed_in_at_eve", "signed_in", "account_deleted", "allowed"]
 
 
 @pytest.mark.parametrize("change", [{"protocol": True}, {"app": ["1.0.8"]}, {"client_id": 12345678}])
@@ -396,7 +397,7 @@ def test_other_requests_that_break_a_rule_are_logged(caplog) -> None:
     link.until("error")
     link.close()
     events = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
-    assert [(event["event"], event["code"]) for event in events] == [("refused", "invalid")] * 3
+    assert [(event["event"], event["code"]) for event in events if event["event"] != "connected"] == [("refused", "invalid")] * 3
 
 
 def test_opening_a_map_is_logged(caplog) -> None:
@@ -408,7 +409,8 @@ def test_opening_a_map_is_logged(caplog) -> None:
     link.join(map_id)
     link.close()
     events = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
-    assert [(event["event"], event["account"], event["map"]) for event in events] == [("joined", account(harness, bob), map_id)]
+    assert [(event["event"], event["account"], event.get("map")) for event in events if event["event"] != "allowed"] == [
+        ("joined", account(harness, bob), map_id)]
 
 
 def test_payment_details_stay_out_of_the_log(caplog) -> None:

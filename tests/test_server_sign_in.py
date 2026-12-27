@@ -132,9 +132,10 @@ def test_security_events_name_the_account_but_no_secret(caplog) -> None:
     assert {(line["account"], line["method"], line["path"]) for line in allowed} >= {
         (1, "POST", "/api/maps"), (1, "POST", f"/api/maps/{map_id}/invites"), (2, "POST", "/api/invites/…/accept")}
     lines = [line for line in lines if line not in allowed]
-    assert [line["event"] for line in lines] == ["signed_in", "signed_in", "refused", "refused", "signed_out"]
-    assert [line["account"] for line in lines] == [1, 2, None, 2, 2]
-    assert lines[3]["code"] == "forbidden"
+    assert [line["event"] for line in lines] == [
+        "signed_in_at_eve", "signed_in", "signed_in_at_eve", "signed_in", "refused", "refused", "signed_out"]
+    assert [line["account"] for line in lines] == [None, 1, None, 2, None, 2, 2]
+    assert lines[5]["code"] == "forbidden"
     assert "INV-" not in caplog.text and kira not in caplog.text and "wrong-token" not in caplog.text
 
 
@@ -163,7 +164,7 @@ def test_refusals_on_sockets_and_devices_signed_out_are_logged(caplog) -> None:
     harness.client.get("/sso/callback?state=made-up&code=x")
     lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
     assert [(line["event"], line["account"], line.get("code")) for line in lines] == [
-        ("refused", 2, "read_only"), ("device_signed_out", 1, None), ("allowed", 1, None), ("sign_in_refused", None, "invalid")]
+        ("connected", 2, None), ("refused", 2, "read_only"), ("device_signed_out", 1, None), ("allowed", 1, None), ("sign_in_refused", None, "invalid")]
 
 
 def test_guessed_link_codes_and_broken_edits_are_logged(caplog) -> None:
@@ -179,6 +180,6 @@ def test_guessed_link_codes_and_broken_edits_are_logged(caplog) -> None:
     link.push(map_id, [{"e": "nonsense"}])
     link.close()
     lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "homebound.security"]
-    assert [(line["event"], line["code"]) for line in lines] == [
+    assert [(line["event"], line["code"]) for line in lines if line["event"] != "connected"] == [
         ("sign_in_refused", "unauthorized"), ("sign_in_refused", "invalid"), ("refused", "invalid")]
     assert "GUESSED" not in caplog.text

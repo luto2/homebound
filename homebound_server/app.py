@@ -49,6 +49,7 @@ IDLE_SECONDS = 90
 HELLO_SECONDS = 10                        # how long a new socket has to say who it is
 WAITING_SOCKETS_PER_ADDRESS = 20          # sockets of one IP that haven't said it yet
 MAX_BODY_BYTES = 32 * MAX_MESSAGE_BYTES   # a request body: the upload of a whole map
+READS_PER_MINUTE = 600                    # the other requests of a session
 CHANGES_PER_MINUTE = 120                  # requests of a session that change something, or export everything
 UPLOADS_PER_HOUR = 20                     # new maps per account
 UPLOADS_MAX_BYTES = 32 * 1024 * 1024      # bodies of new maps that are arriving, together
@@ -232,6 +233,7 @@ def create_app(service: Service) -> Starlette:
     uploading: dict[int, Upload] = {}           # oldest first
     # EVE's answers to names on access lists; its own threads, so slow ones don't hold up sign-ins and jobs
     lookups = ThreadPoolExecutor(2, thread_name_prefix="lookup")
+    reads: dict[str, deque] = defaultdict(deque)                 # session -> its other recent requests
     changes: dict[str, deque] = defaultdict(deque)               # session -> recent requests that change something
     sockets: dict[int, set] = defaultdict(set)
     waiting: dict[str, int] = defaultdict(int)          # IP -> sockets without a hello yet
@@ -323,10 +325,12 @@ def create_app(service: Service) -> Starlette:
                 account_id = current["account_id"]
                 body = {}
                 if request.method != "GET" or request.url.path == "/api/account/export":
-                    hits = hits_of(changes, current["token_hash"])       # by session: a stolen one can't hold up its owner
-                    if recent(hits) >= CHANGES_PER_MINUTE:
-                        raise MapError("rate_limited", "Too many changes. Please wait a minute and try again.")
-                    hits.append(time.monotonic())
+                    hits, limit = hits_of(changes, current["token_hash"]), CHANGES_PER_MINUTE     # by session: a stolen
+                else:                                                             # one can't hold up its owner
+                    hits, limit = hits_of(reads, current["token_hash"]), READS_PER_MINUTE
+                if recent(hits) >= limit:
+                    raise MapError("rate_limited", "Too many requests. Please wait a minute and try again.")
+                hits.append(time.monotonic())
                 if whole_map:
                     body = await upload(request, account_id)
                 elif request.method in ("POST", "PATCH", "PUT"):
@@ -423,6 +427,7 @@ def create_app(service: Service) -> Starlette:
             log.warning("SSO callback failed: %s", problem)
             note("sign_in_refused", request, code="sso_failed")
             return page("Can't sign in", "<p>EVE's login didn't answer as expected. Please try again.</p>", 502)
+        note("signed_in_at_eve", request)
         if port is None:
             return page("Signed in", f"<p>Paste this code into Homebound:</p><p><code>{html.escape(code)}</code></p>"
                                      "<p>It works once, for 60 seconds. It is only for your own Homebound: "
@@ -817,6 +822,7 @@ def create_app(service: Service) -> Starlette:
                                             web=bool(message.get("web")), protocol=peer_protocol(message["protocol"]),
                                             session_hash=current["token_hash"])
                     service.hub.connected(connection)
+                    note("connected", socket, connection.account_id)
                     waiting[address] -= 1
                     sockets[current["account_id"]].add(connection.id)
                     put({"t": "welcome", "re": request_id, "account_id": current["account_id"],

@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -158,6 +159,19 @@ def test_a_sold_character_gives_the_seller_nothing(harness) -> None:
     assert needs == {KIRA: False, ALT: True}
     harness.login(ALT, "Alt")                                       # not sold after all: its own login brings it back
     assert harness.service.corps.account_in_corp(account_id, 98000777)
+
+
+def test_a_huge_path_does_not_fill_the_log() -> None:
+    """The access line is cut."""
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("1.2.3.4:5", "GET", "/" + "x" * 60_000, "1.1", 404), None)
+    assert HideQuery().filter(record) and len(record.getMessage()) < 300
+
+
+def test_the_deploy_script_checks_the_very_tag_it_deploys() -> None:
+    """``verify-tag tags/v1`` would look at the tag ``v1``: the full name can't be read in two ways."""
+    script = (Path(__file__).parent.parent / "packaging" / "server" / "hb-deploy").read_text(encoding="utf-8")
+    assert 'verify-tag "refs/tags/$tag"' in script
 
 
 def test_invite_codes_are_long_and_cannot_be_tried_out(harness) -> None:
