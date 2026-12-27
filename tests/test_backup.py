@@ -616,6 +616,16 @@ def test_restore_checks_names_and_file(settings, tmp_path) -> None:
         restore_maps(tmp_path / "junk.zip", ["Main"], False, settings)
 
 
+def test_restore_refuses_a_map_that_unpacks_to_too_much(settings, monkeypatch) -> None:
+    """Nothing of it stays behind."""
+    path = create_backup("manual", settings)
+    before, files = dict(settings.maps), sorted(settings.map_path("Main").parent.glob("*.db"))
+    monkeypatch.setattr(backup_module, "MAX_MAP_FILE_BYTES", 1000)
+    with pytest.raises(BackupError, match="too large"):
+        restore_maps(path, ["Main"], False, settings)
+    assert settings.maps == before and sorted(settings.map_path("Main").parent.glob("*.db")) == files
+
+
 def test_restore_with_a_hash_in_the_temp_folder_keeps_the_map(settings, monkeypatch, tmp_path) -> None:
     """Unpacking into a temp folder with a ``#`` in its name still restores the backup's map."""
     path = create_backup("manual", settings)

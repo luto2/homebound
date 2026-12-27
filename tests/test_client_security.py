@@ -191,6 +191,22 @@ def test_one_unreadable_entry_does_not_cost_the_map() -> None:
     store.close()
 
 
+def test_one_unreadable_queued_edit_does_not_cost_the_map() -> None:
+    """An older app queued it: the map still loads, with the edit that waits after it."""
+    store = Store(":memory:")
+    replica = LocalReplica(store)
+    replica.link("m_1", "server")
+    queued = [{**BAD_OPS[1], "hlc": HLC, "c": "a" * 8},
+              {"e": "system", "k": 31000003, "f": {"notes": "mine"}, "hlc": "0193a1b2c3d5-0000", "c": "a" * 8}]
+    replica.database.execute("INSERT INTO sync_outbox (batch_id, payload, created_at) VALUES ('b1', ?, ?)",
+                             (json.dumps(queued), "2026-12-27T12:00:00+00:00"))
+    clock = {"f": {}, "clocks": {}, "alive": HLC + ":aaaaaaaa", "dead": ""}
+    replica.apply_snapshot([{"e": "system", "k": key, **clock} for key in (31000001, 31000003)], 5)
+    assert store.system(31000003).notes == "mine" and store.system(31000001).scanned_at is None
+    assert replica.last_seq == 5
+    store.close()
+
+
 def test_an_unreadable_time_does_not_stop_the_servers_cleanup() -> None:
     """One map's bad time counts as old there and leaves the other maps alone."""
     from datetime import datetime, timezone
