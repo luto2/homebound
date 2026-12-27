@@ -17,7 +17,7 @@ from typing import Any, overload
 
 from ..mapdb.store import (ENTITY_TABLES, ENTITY_WHERE, MAP_SETTING_KEYS, NAMES_BACKFILL_KEY, Action, Store,
                            key_values, utc_now_iso)
-from .hlc import MAX_COUNTER, HybridClock, format_hlc, parse_hlc
+from .hlc import MAX_COUNTER, HybridClock, format_hlc, parse_hlc, stamp
 from .merge import Effect, EntityState, MapState, apply_op
 from .protocol import (FIELDS, LAYOUT_FIELDS, MAX_FIELDS, NEEDED, PROTOCOL, InvalidOp, Op, full_ops_for_rows, is_storable,
                        key_from_json, key_from_text, key_text, op_from_json, ops_for_peer, ops_from_action, row_key)
@@ -336,19 +336,19 @@ class LocalReplica:
             sent = self.database.execute("SELECT payload FROM sync_outbox WHERE batch_id=?", (batch_id,)).fetchone()
             self.database.execute("DELETE FROM sync_outbox WHERE batch_id=?", (batch_id,))
             ops = json.loads(sent[0]) if sent else []     # none: acknowledged before, so nothing is new
-            stamps = {f"{op['e']}:{key_text(key_from_json(op['e'], op['k']))}": f"{op['hlc']}@{op['c']}" for op in ops}
+            stamps = {f"{op['e']}:{key_text(key_from_json(op['e'], op['k']))}": stamp(op["hlc"], op["c"]) for op in ops}
             for text, values in (stamped or {}).items() if ops else ():
                 entity, key_json = text.split(":", 1)
                 key = key_from_text(key_json)
                 state = self.entity(entity, key)
                 if state is None:
                     continue
-                stamp = stamps.get(text, f"{ops[0]['hlc']}@{ops[0]['c']}")
+                sent_stamp = stamps.get(text, stamp(ops[0]["hlc"], ops[0]["c"]))
                 for name, value in values.items():
                     if (entity, name) in MAX_FIELDS:
                         state.fields[name] = max(value or 0, state.fields.get(name) or 0)
-                    elif stamp >= state.clocks.get(name, ""):      # not over a newer edit, ours or another member's
-                        state.fields[name], state.clocks[name] = value, stamp
+                    elif sent_stamp >= state.clocks.get(name, ""):      # not over a newer edit, ours or another member's
+                        state.fields[name], state.clocks[name] = value, sent_stamp
                 self._save_entity(entity, key, state)
                 if state.exists:
                     self._materialise(entity, key, state)
