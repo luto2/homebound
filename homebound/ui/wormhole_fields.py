@@ -9,7 +9,7 @@ from datetime import datetime
 from PySide6.QtCore import QModelIndex, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetricsF, QKeyEvent, QPainter, QPainterPath, QPaintEvent, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QButtonGroup, QComboBox, QGridLayout, QLabel, QStyle, QStyledItemDelegate,
+    QAbstractButton, QButtonGroup, QComboBox, QGridLayout, QStyle, QStyledItemDelegate,
     QStyleOptionComboBox, QStyleOptionViewItem, QStylePainter, QVBoxLayout, QWidget,
 )
 
@@ -21,7 +21,7 @@ from ..theme.tokens import PIXELS, color, font
 from ..universe.db import SIZE_NAMES, SIZES, Universe
 from ..validation import require_type
 from .state import AppState
-from .widgets import caption
+from .widgets import caption, plain_label
 
 DESTINATION_CLASSES = ["C1", "C2", "C3", "C4", "C5", "C6", "HS", "LS", "NS", "TH", "C13", "PV", "DR"]
 SHOW_ALL = "__all__"
@@ -512,7 +512,7 @@ class WormholeFields(QWidget):
         layout.addWidget(caption("Wormhole type"))
         self.type = WormholeTypeCombo(state, system_ids, current.get("type"), preferred)
         layout.addWidget(self.type)
-        self.info = QLabel()
+        self.info = plain_label()        # names the type as another member stored it
         self.info.setProperty("role", "help")
         layout.addWidget(self.info)
 
@@ -532,7 +532,7 @@ class WormholeFields(QWidget):
         self.lifetime_set_at = current.get("lifetime_set_at")
         self.lifetime.set_value(self.initial_lifetime)
         layout.addWidget(self.lifetime)
-        self.lifetime_help = QLabel()
+        self.lifetime_help = plain_label()
         self.lifetime_help.setProperty("role", "help")
         layout.addWidget(self.lifetime_help)
         self.lifetime.changed.connect(self._sync_lifetime)

@@ -217,7 +217,8 @@ class SystemNode(QGraphicsObject):
         if not system:
             return str(self.system_id)
         number = self.state.namer.number_label(self.system_id)
-        title = f"<b>{escape(self.state.namer.label(self.system_id), quote=False)}</b>{f' ({number})' if number else ''} · {system.name}"
+        title = f"<b>{escape(self.state.namer.label(self.system_id), quote=False)}</b>"
+        title += escape(f"{f' ({number})' if number else ''} · {system.name}", quote=False)
         lines = [f"{system.system_class} · {system.region}"]
         if nearest := self.state.universe.nearest_hub(self.system_id):
             lines.append(f"Closest hub: {nearest[0]}, {nearest[1]} jump{'s' if nearest[1] != 1 else ''}")
