@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from .access import account_owners
 from .db import Database, iso, parse_iso, utc_now
+from .esi import is_npc_corp
 from .maps import MANAGE_ROLES, Maps
 
 TRIAL_DAYS = 3
@@ -265,7 +266,10 @@ class Billing:
 
     # ------------------------------------------------------------ lapse
     def paying_subject(self, payer_id: int) -> tuple[int | None, int | None]:
-        """Return ``(character, corp)`` that strikes go against: the last payer character, else the first linked one."""
+        """Return ``(character, corp)`` that strikes go against: the last payer character, else the first linked one.
+
+        The corp is None for an NPC corp: its members have nothing to do with each other.
+        """
         payer = self.db.required("SELECT kind, subject_id FROM payers WHERE id=?", (payer_id,))
         if payer["kind"] == "corp":
             return None, payer["subject_id"]
@@ -275,7 +279,7 @@ class Billing:
             char_id = self.db.value("SELECT char_id FROM characters WHERE account_id=? ORDER BY linked_at LIMIT 1",
                                     (payer["subject_id"],))
         corp_id = self.db.value("SELECT corp_id FROM characters WHERE char_id=?", (char_id,)) if char_id else None
-        return char_id, corp_id
+        return char_id, None if is_npc_corp(corp_id) else corp_id
 
     def has_active_strike(self, char_id: int | None, corp_id: int | None, now: datetime) -> bool:
         """Return whether the character or corp missed a payment within the last 12 months."""

@@ -267,7 +267,7 @@ Examples:
 
 ### When a payment is missed
 This applies to all of the account's maps together.
-- Strikes go against the **paying** character and that character's corp at the time of the miss. Other linked characters and other members aren't affected.
+- Strikes go against the **paying** character and that character's corp at the time of the miss. Other linked characters and other members aren't affected. An NPC corp gets no strike (since 2026-12-27): its members are strangers to each other.
 - **First miss** for that character *and* corp:
   1. The maps stay **editable for 7 days**. A warning shows on every launch and in the web view.
   2. After that they are **read-only**.

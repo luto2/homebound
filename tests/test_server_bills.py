@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 
 from homebound_server.db import iso, utc_now
-from server_helpers import Harness, setup_map
+from server_helpers import Harness, account, setup_map
 
 
 def test_a_quote_shows_a_manager_only_the_map_they_manage() -> None:
@@ -136,3 +136,22 @@ def test_a_deleted_account_leaves_no_map_name_or_billing_behind() -> None:
     assert [db.value(f"SELECT count(*) FROM {table}") for table in ("maps", "accounts")] == [0, 1]
     assert db.value("SELECT count(*) FROM billing WHERE payer_id=?", (payer,)) == 0
     assert db.value("SELECT count(*) FROM payers WHERE id=?", (payer,)) == 0
+
+
+@pytest.mark.parametrize("corp_id, state", [(1000044, "warning"), (98000001, "read_only")], ids=["NPC corp", "player corp"])
+def test_a_missed_payment_counts_for_a_player_corp_only(corp_id, state) -> None:
+    """The members of an NPC corp are strangers: one who doesn't pay costs the others nothing."""
+    harness = Harness()
+    harness.eve.corps |= {91000001: corp_id, 91000002: corp_id}
+    _, kira, bob = setup_map(harness)
+    harness.credit(bob, 1e9)
+    harness.make_map(bob, name="Bob's", client_id="b" * 8)
+    db, billing = harness.service.db, harness.service.billing
+    first, second = (harness.service.maps.payer_for_account(account(harness, token)) for token in (kira, bob))
+    for payer in (first, second):
+        db.execute("UPDATE billing SET balance_isk=0, trial_until=NULL, paid_until=? WHERE payer_id=?",
+                   (iso(utc_now() - timedelta(hours=1)), payer))
+    assert billing.evaluate(first) == "warning"
+    assert billing.evaluate(second) == state
+    db.execute("UPDATE billing SET lapsed_at=NULL WHERE payer_id=?", (first,))
+    assert billing.evaluate(first) == "read_only"           # their own second miss still counts

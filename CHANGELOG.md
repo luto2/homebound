@@ -23,6 +23,7 @@ Each section is headed `## <version> (<date>)` with the groups Added, Changed an
 
 ### Fixed
 
+- A missed payment no longer costs the other players in the same NPC corp their 7 days of grace.
 - After mapping offline for long, edits could be lost when they built on others that were still being sent. The server now takes them all, in order.
 - An edit the server refused could stay on your copy of a cloud map if the connection dropped right after.
 - Many security fixes in the app and the server, after a check against the OWASP standard.
