@@ -307,6 +307,10 @@ class Auth:
             raise AuthError("relogin_due")
         return dict(row)
 
+    def account_of(self, token: str | None) -> int | None:
+        """Return whose session a token is or was, for the log; it says nothing about whether it still works."""
+        return self.db.value("SELECT account_id FROM sessions WHERE token_hash=?", (token_hash(token or ""),))
+
     def defer(self, token: str) -> str:
         """The one-time "Do it later": 36 more hours before a due re-login.
 

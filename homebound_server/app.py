@@ -329,10 +329,9 @@ def create_app(service: Service) -> Starlette:
                 if recent(hits) >= limit:
                     raise MapError("rate_limited", "Too many requests. Please wait a minute and try again.")
                 hits.append(time.monotonic())
-                if whole_map:
-                    body = await upload(request, account_id)
-                elif request.method in ("POST", "PATCH", "PUT"):
-                    body = await read_body(request)
+                if request.method in ("POST", "PATCH", "PUT"):
+                    body = await (upload(request, account_id) if whole_map else read_body(request))
+                    current = session(request)               # it may have ended while the body arrived
                 result = handler(request, current, body)
                 if inspect.isawaitable(result):
                     result = await result
@@ -474,10 +473,10 @@ def create_app(service: Service) -> Starlette:
         # works exactly when the session check says relogin_due, so it can't go through api()
         try:
             until = service.auth.defer(bearer_token(request))
-            note("login_deferred", request)
+            note("login_deferred", request, service.auth.account_of(bearer_token(request)))
             return JSONResponse({"until": until})
         except AuthError as problem:
-            note("refused", request, code=problem.code, method=request.method)
+            note("refused", request, service.auth.account_of(bearer_token(request)), code=problem.code, method=request.method)
             return error(problem.code, str(problem), 401 if problem.code == "unauthorized" else 403)
 
     def account_get(request, current, body):
@@ -577,6 +576,7 @@ def create_app(service: Service) -> Starlette:
         # EVE may take seconds to answer, and everyone else's edits must not wait for that
         subject_id, name = await asyncio.get_running_loop().run_in_executor(
             lookups, service.find_subject, kind, require_type(body.get("value", ""), str, "value"))
+        session(request)                                     # it may have ended while EVE was asked
         return service.add_access(map_id, current["account_id"], kind, subject_id, name)
 
     def access_delete(request, current, body):

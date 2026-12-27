@@ -37,7 +37,7 @@ def test_no_loopback_means_no_port(monkeypatch) -> None:
     """When the port can't be opened, there is no port and the user pastes the code instead."""
     def refuse(*args, **kwargs):
         raise OSError("no loopback")
-    monkeypatch.setattr(login_module, "HTTPServer", refuse)
+    monkeypatch.setattr(login_module, "ThreadingHTTPServer", refuse)
     login = LoopbackLogin(lambda code: None)
     assert login.port is None and login.server is None
     login.stop()

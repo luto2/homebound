@@ -4,7 +4,7 @@ import hashlib
 import secrets
 import threading
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .protocol import proof_state
@@ -47,6 +47,8 @@ class LoopbackLogin:
         login = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 5                  # seconds for a connection that says nothing
+
             def start(self) -> None:
                 """Send the first browser on; end the login for a second one."""
                 with login.lock:
@@ -109,7 +111,8 @@ class LoopbackLogin:
                 pass
 
         try:
-            self.server: HTTPServer | None = HTTPServer(("127.0.0.1", 0), Handler)
+            # a thread per connection: a silent one must hold up neither the browser nor stop()
+            self.server: HTTPServer | None = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         except OSError:
             self.server = None            # no loopback: the user pastes the code instead
         self.port = self.server.server_address[1] if self.server else None

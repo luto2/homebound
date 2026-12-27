@@ -1,6 +1,8 @@
 """What the app must not do for somebody else: follow a crafted code, send its token elsewhere, sign in a stranger."""
 import json
+import socket
 import threading
+import time
 import zipfile
 
 import httpx
@@ -223,6 +225,17 @@ def test_a_check_does_not_unpack_what_homebound_never_packs(tmp_path) -> None:
         archive.writestr("maps/x.db", b"x", compress_type=zipfile.ZIP_BZIP2)
     [listed] = backup.list_backups(tmp_path, check=True)
     assert not listed.readable and "doesn't use" in listed.damaged
+
+
+def test_a_silent_connection_does_not_hold_up_the_sign_in() -> None:
+    """Another program on this computer connects and says nothing: the browser still gets in, and closing works."""
+    listener = LoopbackLogin(lambda code: None)
+    with socket.create_connection(("127.0.0.1", listener.port)):
+        time.sleep(0.05)
+        assert httpx.get(f"http://127.0.0.1:{listener.port}/cb?state=wrong", timeout=2).status_code == 400
+        started = time.monotonic()
+        listener.stop()
+        assert time.monotonic() - started < 2
 
 
 def test_the_sign_in_page_has_the_security_headers() -> None:

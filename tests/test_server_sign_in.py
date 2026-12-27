@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 
 from conftest import HOME
 from homebound.sync.protocol import proof_state
+from homebound_server import app as app_module
 from homebound_server.auth import AuthError
 from homebound_server.esi import SsoCharacter, verified_claims
 from server_helpers import Harness, Socket, account, security_events, setup_map, system_op
@@ -137,6 +138,33 @@ def test_security_events_name_the_account_but_no_secret(caplog) -> None:
     assert [line["account"] for line in lines] == [None, 1, None, 2, None, 2, 2]
     assert lines[5]["code"] == "forbidden"
     assert "INV-" not in caplog.text and kira not in caplog.text and "wrong-token" not in caplog.text
+
+
+def test_a_request_that_was_still_arriving_at_the_sign_out_does_nothing(monkeypatch) -> None:
+    """The body can take seconds; the session is checked again when it is there."""
+    harness = Harness()
+    map_id, kira, _ = setup_map(harness)
+    read = app_module.read_body
+
+    async def slowly(request, *arguments):
+        body = await read(request, *arguments)
+        harness.service.auth.revoke(1)
+        return body
+    before = len(harness.service.maps.invites(map_id))
+    monkeypatch.setattr(app_module, "read_body", slowly)
+    assert harness.api("POST", f"/api/maps/{map_id}/invites", kira, json={"role": "manager"}).status_code == 401
+    assert len(harness.service.maps.invites(map_id)) == before
+
+
+def test_putting_a_login_off_is_logged_with_the_account(caplog) -> None:
+    """Also when it is refused the second time."""
+    harness = Harness()
+    kira = harness.login(91000001, "Kira")
+    harness.service.db.execute("UPDATE sessions SET relogin_due=1")
+    caplog.set_level("INFO", "homebound.security")
+    for _ in range(2):
+        harness.api("POST", "/api/sessions/current/defer", kira)
+    assert [(event["event"], event["account"]) for event in security_events(caplog)] == [("login_deferred", 1), ("refused", 1)]
 
 
 def test_ended_sessions_are_deleted_after_a_month() -> None:
