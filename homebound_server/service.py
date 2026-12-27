@@ -156,6 +156,7 @@ class Service:
             payer = self.db.value("SELECT id FROM payers WHERE kind='account' AND subject_id=?", (account_id,))
             if payer:
                 self.db.execute("UPDATE billing SET balance_isk=0 WHERE payer_id=?", (payer,))
+        self.maps.leave_all(account_id)            # what a job or a last request added in between; now nothing can any more
 
     def purge_old_records(self, now: datetime | None = None) -> dict:
         """Delete what the privacy policy keeps only for 12 months (daily job).
